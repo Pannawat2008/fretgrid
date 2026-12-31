@@ -4,6 +4,7 @@ mod audio;
 mod canvas;
 mod components;
 mod state;
+mod stem_client;
 mod storage;
 
 use app::App;

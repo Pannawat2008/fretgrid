@@ -208,6 +208,8 @@ pub fn SettingsPanel() -> impl IntoView {
                         <span class="muted-note"><span class="kbd">"T"</span>" Day/Night"</span>
                         <span class="muted-note"><span class="kbd">"F"</span>" Stage Fullscreen"</span>
                         <span class="muted-note"><span class="kbd">"ESC"</span>" Exit Fullscreen"</span>
+                        <span class="muted-note"><span class="kbd">"G"</span>" Cycle Guitar Stem Mode (Song AI)"</span>
+                        <span class="muted-note"><span class="kbd">"R"</span>" Toggle Chord Loop (Song AI)"</span>
                     </div>
                 </div>
 

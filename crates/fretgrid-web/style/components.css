@@ -738,3 +738,92 @@ input[type="range"]::-moz-range-thumb {
     grid-template-columns: 1fr;
   }
 }
+
+/* =========================================================
+   Guitar Stem Separator Rack & Chord Audition / Loop Bar
+   ========================================================= */
+.stem-rack {
+  border-color: var(--border-frame);
+}
+
+.stem-preset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.stem-quick-sliders {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.stem-inline-slider {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stem-inline-slider input[type="range"] {
+  width: 96px;
+}
+
+.stem-drawer {
+  border: var(--hairline) solid var(--border-strong);
+  background: var(--bg-void);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.stem-mixer-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 14px;
+}
+
+.stem-channel-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-surface);
+  padding: 6px 8px;
+}
+
+.stem-ch-name {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  min-width: 94px;
+  color: var(--ink-primary);
+}
+
+.stem-audition-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  border: var(--hairline) solid var(--border-strong);
+  background: var(--bg-surface);
+  padding: 8px 10px;
+}
+
+.chord-block.looped {
+  border: 2px solid var(--accent-2);
+  outline: 1px solid var(--accent-2);
+  outline-offset: -3px;
+}
+
+@media (max-width: 900px) {
+  .stem-mixer-grid {
+    grid-template-columns: 1fr;
+  }
+}
+

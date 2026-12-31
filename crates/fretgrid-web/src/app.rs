@@ -342,6 +342,14 @@ pub fn App() -> impl IntoView {
                     });
                     state.tab_snap.set(snap);
                 }
+                "g" | "G" if state.active_tab.get_untracked() == WorkspaceTab::SongAi => {
+                    ev.prevent_default();
+                    state.cycle_stem_preset();
+                }
+                "r" | "R" if state.active_tab.get_untracked() == WorkspaceTab::SongAi => {
+                    ev.prevent_default();
+                    state.toggle_loop_chord();
+                }
                 _ => {}
             }
         });
@@ -412,9 +420,55 @@ pub fn App() -> impl IntoView {
                 match r.song_source_mode {
                     SongSourceMode::File => {
                         if let (Some(a), Some(b)) = (r.song_loop_a, r.song_loop_b) {
-                            if b > a + 0.2 && r.audio.song_is_playing() && r.audio.song_current_time() >= b {
+                            if b > a + 0.12
+                                && r.audio.song_is_playing()
+                                && r.audio.song_current_time() >= b
+                            {
                                 r.audio.seek_song(a);
+                                if r.loop_chord_on
+                                    && matches!(
+                                        settings.stems.audition_mode,
+                                        fretgrid_core::ChordAuditionMode::SynthChord
+                                            | fretgrid_core::ChordAuditionMode::Both
+                                    )
+                                {
+                                    if let Some(frets) = r
+                                        .looped_seg_idx
+                                        .and_then(|i| {
+                                            r.song_analysis.as_ref().and_then(|an| an.segments.get(i))
+                                        })
+                                        .map(|seg| seg.voicing_frets)
+                                    {
+                                        let sr = r.audio.current_sample_rate();
+                                        let gain = if settings.stems.audition_mode
+                                            == fretgrid_core::ChordAuditionMode::Both
+                                        {
+                                            0.45
+                                        } else {
+                                            0.85
+                                        };
+                                        let mut pcm = fretgrid_core::Synth::strum_chord(
+                                            frets,
+                                            &tuning,
+                                            settings.a4_hz,
+                                            (b - a).clamp(0.4, 2.5),
+                                            sr,
+                                            18.0,
+                                        );
+                                        for v in &mut pcm {
+                                            *v *= gain;
+                                        }
+                                        r.audio.play_pcm(&pcm, sr);
+                                        for (st, f_opt) in frets.iter().enumerate() {
+                                            if let Some(f) = f_opt {
+                                                r.dsp.excite_string(st, *f, &tuning, 0.85);
+                                            }
+                                        }
+                                    }
+                                }
                             }
+                        } else if r.audio.tick_stem_end() {
+                            push_song = true;
                         }
                     }
                     SongSourceMode::TabAudio => {

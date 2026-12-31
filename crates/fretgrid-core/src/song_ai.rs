@@ -1049,6 +1049,105 @@ pub fn generate_demo_song_pcm(sample_rate: f32, a4_hz: f32) -> Vec<f32> {
     mix
 }
 
+/// Generates a 12.8-second stereo full-band backing track at 120 BPM (Em → G → D → C)
+/// with stereo-panned Karplus-Strong guitar (for crisp Mid/Side + HPSS isolation),
+/// dead-center bassline, and dead-center kick/snare bursts.
+pub fn generate_demo_song_stereo(sample_rate: f32, a4_hz: f32) -> (Vec<f32>, Vec<f32>) {
+    let sr = sample_rate;
+    let bar_sec = 2.0_f32;
+    let chords: &[(PitchClass, ChordQuality, u8)] = &[
+        (PitchClass::E, ChordQuality::Minor, 40), // E2
+        (PitchClass::G, ChordQuality::Major, 43), // G2
+        (PitchClass::D, ChordQuality::Major, 38), // D2
+        (PitchClass::C, ChordQuality::Major, 48), // C3
+    ];
+    let total_sec = 12.8_f32;
+    let chord_dur = total_sec / chords.len() as f32;
+    let total_len = (total_sec * sr) as usize;
+    let delay_samples = (0.006 * sr).round() as usize; // 6 ms stereo width delay on R
+    let mut left = vec![0.0_f32; total_len];
+    let mut right = vec![0.0_f32; total_len];
+    let tuning = TuningId::StandardE.tuning();
+
+    for (ci, &(root, qual, bass_midi)) in chords.iter().enumerate() {
+        let block_start = ci as f32 * chord_dur;
+        let voicing = &chord_voicings(root, qual, TuningId::StandardE)[0];
+        for half in 0..2 {
+            let t0 = block_start + half as f32 * (chord_dur * 0.5);
+            let strum = Synth::strum_chord(voicing.frets, &tuning, a4_hz, chord_dur * 0.52, sr, 18.0);
+            let start_idx = (t0 * sr) as usize;
+            for (i, &s) in strum.iter().enumerate() {
+                if start_idx + i < total_len {
+                    left[start_idx + i] += s * 0.88;
+                }
+                let r_idx = start_idx + i + delay_samples;
+                if r_idx < total_len {
+                    right[r_idx] += s * 0.34;
+                }
+            }
+        }
+        // Center-panned bassline
+        let bass_hz = midi_to_freq(bass_midi as f32, a4_hz);
+        let b_start = (block_start * sr) as usize;
+        let b_len = (chord_dur * sr) as usize;
+        for i in 0..b_len {
+            if b_start + i >= total_len {
+                break;
+            }
+            let t = i as f32 / sr;
+            let beat_env = (-(t % 0.5) * 4.5).exp();
+            let v = (2.0 * PI * bass_hz * t).sin() * 0.24 * beat_env;
+            left[b_start + i] += v;
+            right[b_start + i] += v;
+        }
+    }
+
+    // Center-panned drums (kick on beats 1 & 3, snare/hat on 2 & 4)
+    let mut rng: u32 = 0xCAFE_BABE;
+    let beat_len = (bar_sec * 0.25 * sr) as usize;
+    let mut beat = 0usize;
+    while beat * beat_len < total_len {
+        let start = beat * beat_len;
+        if beat.is_multiple_of(2) {
+            let k_len = (0.14 * sr) as usize;
+            for i in 0..k_len {
+                if start + i >= total_len {
+                    break;
+                }
+                let t = i as f32 / sr;
+                let f = 44.0 + 71.0 * (-t * 28.0).exp();
+                let env = (-t * 22.0).exp();
+                let v = (2.0 * PI * f * t).sin() * env * 0.30;
+                left[start + i] += v;
+                right[start + i] += v;
+            }
+        } else {
+            let s_len = (0.09 * sr) as usize;
+            for i in 0..s_len {
+                if start + i >= total_len {
+                    break;
+                }
+                let t = i as f32 / sr;
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                let n = ((rng >> 8) as f32 / 8_388_608.0) - 1.0;
+                let env = (-t * 48.0).exp();
+                let v = n * env * 0.14;
+                left[start + i] += v;
+                right[start + i] += v;
+            }
+        }
+        beat += 1;
+    }
+
+    for s in &mut left {
+        *s = (*s * 0.92).tanh();
+    }
+    for s in &mut right {
+        *s = (*s * 0.92).tanh();
+    }
+    (left, right)
+}
+
 /// Encodes mono f32 PCM into raw 16-bit PCM WAV bytes resampled to `16_000 Hz`.
 pub fn encode_wav_16k_bytes(samples: &[f32], src_sr: f32, max_sec: f32) -> Vec<u8> {
     let target_sr = SONG_AI_SAMPLE_RATE as u32;

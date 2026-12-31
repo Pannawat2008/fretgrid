@@ -4,17 +4,19 @@ use fretgrid_core::chords::chord_voicings;
 use fretgrid_core::song_ai::encode_wav_16k_bytes;
 use fretgrid_core::tabs::builtin_exercises;
 use fretgrid_core::{
-    analyze_song_pcm, encode_wav_16k_base64, generate_demo_song_pcm, AiConfig, AppSettings,
-    AudioTelemetry, CagedShape, ChordQuality, DemoStreamer, DspConfig, DspEngine, EarDrillKind,
+    analyze_song_pcm, encode_wav_16k_base64, encode_wav_pcm16_bytes, extract_pcm_slice,
+    generate_demo_song_stereo, separate_stems_dsp, AiConfig, AppSettings, AudioTelemetry,
+    CagedShape, ChordAuditionMode, ChordQuality, DemoStreamer, DspConfig, DspEngine, EarDrillKind,
     EarDrillState, FeedbackKind, LiveSongAnalyzer, PitchClass, PracticeDrillKind, PracticeTarget,
-    PracticeTrainer, ScaleKind, SongAnalysis, TabExercise, TabPlaybackMode, TabPlayerState,
-    TriadQuality, TriadSet, UserProgress,
+    PracticeTrainer, ScaleKind, SongAnalysis, StemBuffers, StemConfig, StemMixState, StemPreset,
+    TabExercise, TabPlaybackMode, TabPlayerState, TriadQuality, TriadSet, UserProgress,
 };
 use leptos::prelude::*;
 
 use crate::audio::{AudioInputDevice, AudioManager};
 use crate::storage::{
-    load_api_key, load_progress, load_settings, save_api_key, save_progress, save_settings,
+    load_api_key, load_progress, load_settings, load_stem_api_key, save_api_key, save_progress,
+    save_settings, save_stem_api_key,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -61,6 +63,12 @@ pub struct SongSnapshot {
     pub loop_b: Option<f32>,
     pub active_seg_idx: Option<usize>,
     pub guitar_matches_chord: bool,
+    pub stems_ready: bool,
+    pub stems_source_tag: String,
+    pub stem_mix: StemMixState,
+    pub loop_chord_on: bool,
+    pub looped_seg_idx: Option<usize>,
+    pub tab_monitor_filtered: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -206,16 +214,25 @@ pub struct RuntimeEngine {
     pub last_ts_ms: f64,
     pub frame_count: u64,
 
-    // Song AI state
+    // Song AI & Guitar Stem Separator state
     pub live_song: LiveSongAnalyzer,
     pub song_analysis: Option<SongAnalysis>,
     pub song_pcm_mono: Vec<f32>,
+    pub song_pcm_left: Vec<f32>,
+    pub song_pcm_right: Vec<f32>,
     pub song_pcm_sr: f32,
+    pub song_orig_blob: Option<web_sys::Blob>,
+    pub song_orig_wav: Vec<u8>,
+    pub song_stems: Option<StemBuffers>,
+    pub stem_mix: StemMixState,
     pub song_source_mode: SongSourceMode,
     pub song_capo: u8,
     pub song_speed: f32,
     pub song_loop_a: Option<f32>,
     pub song_loop_b: Option<f32>,
+    pub loop_chord_on: bool,
+    pub looped_seg_idx: Option<usize>,
+    pub tab_monitor_filtered: bool,
     pub live_ai_timer: f32,
 }
 
@@ -246,12 +263,21 @@ impl RuntimeEngine {
             live_song: LiveSongAnalyzer::new(),
             song_analysis: None,
             song_pcm_mono: Vec::new(),
+            song_pcm_left: Vec::new(),
+            song_pcm_right: Vec::new(),
             song_pcm_sr: 48_000.0,
+            song_orig_blob: None,
+            song_orig_wav: Vec::new(),
+            song_stems: None,
+            stem_mix: StemMixState::default(),
             song_source_mode: SongSourceMode::None,
             song_capo: 0,
             song_speed: 1.0,
             song_loop_a: None,
             song_loop_b: None,
+            loop_chord_on: false,
+            looped_seg_idx: None,
+            tab_monitor_filtered: false,
             live_ai_timer: 0.0,
         }
     }
@@ -298,6 +324,13 @@ impl RuntimeEngine {
             }
             _ => false,
         };
+        let stems_source_tag = if self.song_source_mode == SongSourceMode::TabAudio {
+            "LIVE TAB FILTER".into()
+        } else if let Some(ref st) = self.song_stems {
+            st.source_tag.clone()
+        } else {
+            "BYPASSED".into()
+        };
         SongSnapshot {
             source_mode: self.song_source_mode,
             analysis: self.song_analysis.clone(),
@@ -310,6 +343,12 @@ impl RuntimeEngine {
             loop_b: self.song_loop_b,
             active_seg_idx,
             guitar_matches_chord,
+            stems_ready: self.song_stems.is_some(),
+            stems_source_tag,
+            stem_mix: self.stem_mix.clone(),
+            loop_chord_on: self.loop_chord_on,
+            looped_seg_idx: self.looped_seg_idx,
+            tab_monitor_filtered: self.tab_monitor_filtered,
         }
     }
 
@@ -459,6 +498,11 @@ pub struct AppState {
     pub ai_busy: RwSignal<bool>,
     pub ai_status: RwSignal<Option<(bool, String)>>,
     pub ai_requests_count: RwSignal<u32>,
+
+    // Cloud Neural Stem Separator state (API key kept separate from AppSettings)
+    pub stem_api_key: RwSignal<String>,
+    pub stem_busy: RwSignal<bool>,
+    pub stem_status: RwSignal<Option<(bool, String)>>,
 }
 
 impl AppState {
@@ -467,6 +511,7 @@ impl AppState {
         crate::storage::apply_theme(loaded_settings.theme, loaded_settings.accent);
         let loaded_progress = load_progress();
         let loaded_key = load_api_key(loaded_settings.ai.persist_key_local);
+        let loaded_stem_key = load_stem_api_key(loaded_settings.stems.persist_key_local);
 
         let state = Self {
             settings: RwSignal::new(loaded_settings.clone()),
@@ -495,6 +540,9 @@ impl AppState {
             ai_busy: RwSignal::new(false),
             ai_status: RwSignal::new(None),
             ai_requests_count: RwSignal::new(0),
+            stem_api_key: RwSignal::new(loaded_stem_key),
+            stem_busy: RwSignal::new(false),
+            stem_status: RwSignal::new(None),
         };
 
         RUNTIME.with(|rt| {
@@ -718,34 +766,640 @@ impl AppState {
         save_api_key(&cur_key, persist_flag);
     }
 
+    pub fn set_stem_api_key(&self, key: String) {
+        let persist = self.settings.get_untracked().stems.persist_key_local;
+        save_stem_api_key(&key, persist);
+        self.stem_api_key.set(key);
+    }
+
+    pub fn update_stem_config(&self, f: impl FnOnce(&mut StemConfig)) {
+        let mut persist_flag = false;
+        self.update_settings(|s| {
+            f(&mut s.stems);
+            persist_flag = s.stems.persist_key_local;
+        });
+        let cur_key = self.stem_api_key.get_untracked();
+        save_stem_api_key(&cur_key, persist_flag);
+    }
+
+    pub fn toggle_stems_enabled(&self) {
+        let next_enabled = !self.settings.get_untracked().stems.enabled;
+        self.update_settings(|s| s.stems.enabled = next_enabled);
+        let snap = RUNTIME.with(|rt| {
+            let mut r = rt.borrow_mut();
+            if next_enabled {
+                if r.song_source_mode == SongSourceMode::File {
+                    if r.song_stems.is_none() && !r.song_pcm_left.is_empty() {
+                        let stems =
+                            separate_stems_dsp(&r.song_pcm_left, &r.song_pcm_right, r.song_pcm_sr);
+                        let _ = r.audio.load_stem_buffers(&stems);
+                        r.song_stems = Some(stems);
+                    }
+                    apply_stem_playback_change(&mut r, true, true);
+                } else if r.song_source_mode == SongSourceMode::TabAudio {
+                    r.audio
+                        .apply_tab_filter_mode(r.stem_mix.preset, r.tab_monitor_filtered);
+                }
+            } else {
+                // Bypass stem separation and restore original mix cleanly at current position
+                let cur_t = r.audio.song_current_time();
+                let was_playing = r.audio.song_is_playing();
+                if r.song_source_mode == SongSourceMode::TabAudio {
+                    r.audio
+                        .apply_tab_filter_mode(StemPreset::FullMix, r.tab_monitor_filtered);
+                } else if r.song_source_mode == SongSourceMode::File {
+                    r.audio.clear_stem_buffers();
+                    if let Some(blob) = r.song_orig_blob.clone() {
+                        let _ = r.audio.load_song_blob(&blob);
+                    } else if !r.song_orig_wav.is_empty() {
+                        let wav = r.song_orig_wav.clone();
+                        let _ = r.audio.load_song_wav_bytes(&wav);
+                    }
+                    let spd = r.song_speed;
+                    r.audio.set_song_speed(spd);
+                    r.audio.seek_song(cur_t);
+                    if was_playing {
+                        let _ = r.audio.play_song_file();
+                    }
+                }
+            }
+            r.song_snapshot()
+        });
+        self.song_snap.set(snap);
+        self.stem_status.set(Some((
+            true,
+            if next_enabled {
+                "Stem separator ON (local DSP active).".into()
+            } else {
+                "Stem separator OFF (original mix bypassed at 0ms).".into()
+            },
+        )));
+    }
+
+    pub fn set_stem_preset(&self, preset: StemPreset) {
+        let stems_enabled = self.settings.get_untracked().stems.enabled;
+        let snap = RUNTIME.with(|rt| {
+            let mut r = rt.borrow_mut();
+            r.stem_mix.apply_preset(preset);
+            apply_stem_playback_change(&mut r, stems_enabled, false);
+            r.song_snapshot()
+        });
+        self.song_snap.set(snap);
+    }
+
+    pub fn cycle_stem_preset(&self) {
+        let stems_enabled = self.settings.get_untracked().stems.enabled;
+        let snap = RUNTIME.with(|rt| {
+            let mut r = rt.borrow_mut();
+            let next = r.stem_mix.preset.cycle_quick();
+            r.stem_mix.apply_preset(next);
+            apply_stem_playback_change(&mut r, stems_enabled, false);
+            r.song_snapshot()
+        });
+        self.song_snap.set(snap);
+    }
+
+    pub fn set_stem_guitar_level(&self, val: f32) {
+        let stems_enabled = self.settings.get_untracked().stems.enabled;
+        let snap = RUNTIME.with(|rt| {
+            let mut r = rt.borrow_mut();
+            r.stem_mix.set_guitar_level(val);
+            apply_stem_playback_change(&mut r, stems_enabled, false);
+            r.song_snapshot()
+        });
+        self.song_snap.set(snap);
+    }
+
+    pub fn set_stem_backing_level(&self, val: f32) {
+        let stems_enabled = self.settings.get_untracked().stems.enabled;
+        let snap = RUNTIME.with(|rt| {
+            let mut r = rt.borrow_mut();
+            r.stem_mix.set_backing_level(val);
+            apply_stem_playback_change(&mut r, stems_enabled, false);
+            r.song_snapshot()
+        });
+        self.song_snap.set(snap);
+    }
+
+    pub fn set_stem_channel_gain(&self, ch: usize, val: f32) {
+        let stems_enabled = self.settings.get_untracked().stems.enabled;
+        let snap = RUNTIME.with(|rt| {
+            let mut r = rt.borrow_mut();
+            r.stem_mix.set_channel_gain(ch, val);
+            apply_stem_playback_change(&mut r, stems_enabled, false);
+            r.song_snapshot()
+        });
+        self.song_snap.set(snap);
+    }
+
+    pub fn toggle_stem_mute(&self, ch: usize) {
+        let stems_enabled = self.settings.get_untracked().stems.enabled;
+        let snap = RUNTIME.with(|rt| {
+            let mut r = rt.borrow_mut();
+            r.stem_mix.toggle_mute(ch);
+            apply_stem_playback_change(&mut r, stems_enabled, false);
+            r.song_snapshot()
+        });
+        self.song_snap.set(snap);
+    }
+
+    pub fn toggle_stem_solo(&self, ch: usize) {
+        let stems_enabled = self.settings.get_untracked().stems.enabled;
+        let snap = RUNTIME.with(|rt| {
+            let mut r = rt.borrow_mut();
+            r.stem_mix.toggle_solo(ch);
+            apply_stem_playback_change(&mut r, stems_enabled, false);
+            r.song_snapshot()
+        });
+        self.song_snap.set(snap);
+    }
+
+    pub fn toggle_tab_monitor(&self) {
+        let stems_enabled = self.settings.get_untracked().stems.enabled;
+        let snap = RUNTIME.with(|rt| {
+            let mut r = rt.borrow_mut();
+            r.tab_monitor_filtered = !r.tab_monitor_filtered;
+            let preset = if stems_enabled {
+                r.stem_mix.preset
+            } else {
+                StemPreset::FullMix
+            };
+            r.audio.apply_tab_filter_mode(preset, r.tab_monitor_filtered);
+            r.song_snapshot()
+        });
+        self.song_snap.set(snap);
+    }
+
+    pub fn set_song_speed(&self, spd: f32) {
+        let stems_enabled = self.settings.get_untracked().stems.enabled;
+        let snap = RUNTIME.with(|rt| {
+            let mut r = rt.borrow_mut();
+            r.song_speed = spd;
+            r.audio.set_song_speed(spd);
+            if r.song_source_mode == SongSourceMode::File && stems_enabled && r.song_stems.is_some()
+            {
+                apply_stem_playback_change(&mut r, true, true);
+            }
+            r.song_snapshot()
+        });
+        self.song_snap.set(snap);
+    }
+
+    pub fn audition_or_loop_chord(&self, idx: usize) {
+        let s = self.settings.get_untracked();
+        let tuning = s.tuning.tuning();
+        let mode = s.stems.audition_mode;
+        let stems_enabled = s.stems.enabled;
+        let snap = RUNTIME.with(|rt| {
+            let mut r = rt.borrow_mut();
+            let Some(seg) = r
+                .song_analysis
+                .as_ref()
+                .and_then(|a| a.segments.get(idx))
+                .cloned()
+            else {
+                return r.song_snapshot();
+            };
+
+            // Excite fretboard visualization for every chord click
+            for (st, f_opt) in seg.voicing_frets.iter().enumerate() {
+                if let Some(f) = f_opt {
+                    r.dsp.excite_string(st, *f, &tuning, 0.85);
+                }
+            }
+
+            if r.loop_chord_on {
+                r.song_loop_a = Some(seg.start_sec);
+                r.song_loop_b = Some(seg.end_sec.max(seg.start_sec + 0.25));
+                r.looped_seg_idx = Some(idx);
+
+                if mode == ChordAuditionMode::IsolatedGuitar
+                    && stems_enabled
+                    && r.song_stems.is_some()
+                    && r.stem_mix.preset == StemPreset::MinusGuitar
+                {
+                    r.stem_mix.apply_preset(StemPreset::GuitarSolo);
+                    apply_stem_playback_change(&mut r, true, false);
+                }
+
+                if r.song_source_mode == SongSourceMode::File {
+                    r.audio.stop_chord_audition();
+                    r.audio.seek_song(seg.start_sec);
+                    if !r.audio.song_is_playing() {
+                        let _ = r.audio.play_song_file();
+                    }
+                }
+                if matches!(mode, ChordAuditionMode::SynthChord | ChordAuditionMode::Both) {
+                    let sr = r.audio.current_sample_rate();
+                    let gain = if mode == ChordAuditionMode::Both {
+                        0.45
+                    } else {
+                        0.85
+                    };
+                    let mut pcm = fretgrid_core::Synth::strum_chord(
+                        seg.voicing_frets,
+                        &tuning,
+                        s.a4_hz,
+                        (seg.end_sec - seg.start_sec).clamp(0.4, 2.2),
+                        sr,
+                        18.0,
+                    );
+                    for v in &mut pcm {
+                        *v *= gain;
+                    }
+                    r.audio.play_pcm(&pcm, sr);
+                }
+            } else {
+                if r.song_source_mode == SongSourceMode::File {
+                    r.audio.pause_song_file();
+                    r.audio.seek_song(seg.start_sec);
+                }
+                let speed = r.song_speed;
+                match mode {
+                    ChordAuditionMode::IsolatedGuitar | ChordAuditionMode::Both => {
+                        let (slice, sr) = if let Some(ref stems) = r.song_stems {
+                            (
+                                stems.extract_guitar_slice(seg.start_sec, seg.end_sec),
+                                stems.sample_rate,
+                            )
+                        } else if !r.song_pcm_mono.is_empty() {
+                            (
+                                extract_pcm_slice(
+                                    &r.song_pcm_mono,
+                                    r.song_pcm_sr,
+                                    seg.start_sec,
+                                    seg.end_sec,
+                                ),
+                                r.song_pcm_sr,
+                            )
+                        } else {
+                            (Vec::new(), 48_000.0)
+                        };
+                        if !slice.is_empty() {
+                            r.audio.play_chord_slice(&slice, sr, speed);
+                        }
+                        if mode == ChordAuditionMode::Both || slice.is_empty() {
+                            let sr_s = r.audio.current_sample_rate();
+                            let gain = if mode == ChordAuditionMode::Both && !slice.is_empty() {
+                                0.50
+                            } else {
+                                0.90
+                            };
+                            let mut pcm = fretgrid_core::Synth::strum_chord(
+                                seg.voicing_frets,
+                                &tuning,
+                                s.a4_hz,
+                                1.1,
+                                sr_s,
+                                18.0,
+                            );
+                            for v in &mut pcm {
+                                *v *= gain;
+                            }
+                            r.audio.play_pcm(&pcm, sr_s);
+                        }
+                    }
+                    ChordAuditionMode::SynthChord => {
+                        r.audio.stop_chord_audition();
+                        let sr = r.audio.current_sample_rate();
+                        let pcm = fretgrid_core::Synth::strum_chord(
+                            seg.voicing_frets,
+                            &tuning,
+                            s.a4_hz,
+                            1.1,
+                            sr,
+                            18.0,
+                        );
+                        r.audio.play_pcm(&pcm, sr);
+                    }
+                }
+            }
+            r.song_snapshot()
+        });
+        self.song_snap.set(snap);
+    }
+
+    pub fn toggle_loop_chord(&self) {
+        let stems_enabled = self.settings.get_untracked().stems.enabled;
+        let mode = self.settings.get_untracked().stems.audition_mode;
+        let snap = RUNTIME.with(|rt| {
+            let mut r = rt.borrow_mut();
+            r.loop_chord_on = !r.loop_chord_on;
+            if r.loop_chord_on {
+                let cur_t = r.audio.song_current_time();
+                let seg_info = r.song_analysis.as_ref().and_then(|a| {
+                    let idx = a.segment_index_at(cur_t).unwrap_or(0);
+                    a.segments.get(idx).map(|s| (idx, s.start_sec, s.end_sec))
+                });
+                if let Some((idx, a, b)) = seg_info {
+                    r.looped_seg_idx = Some(idx);
+                    r.song_loop_a = Some(a);
+                    r.song_loop_b = Some(b.max(a + 0.25));
+                    if mode == ChordAuditionMode::IsolatedGuitar
+                        && stems_enabled
+                        && r.song_stems.is_some()
+                        && r.stem_mix.preset == StemPreset::MinusGuitar
+                    {
+                        r.stem_mix.apply_preset(StemPreset::GuitarSolo);
+                        apply_stem_playback_change(&mut r, true, false);
+                    }
+                    if r.song_source_mode == SongSourceMode::File {
+                        r.audio.seek_song(a);
+                        if !r.audio.song_is_playing() {
+                            let _ = r.audio.play_song_file();
+                        }
+                    }
+                }
+            } else {
+                r.looped_seg_idx = None;
+                r.song_loop_a = None;
+                r.song_loop_b = None;
+            }
+            r.song_snapshot()
+        });
+        self.song_snap.set(snap);
+    }
+
+    pub fn reanalyze_chords_from_guitar_stem(&self) {
+        let s = self.settings.get_untracked();
+        let tuning = s.tuning.tuning();
+        let result = RUNTIME.with(|rt| {
+            let mut r = rt.borrow_mut();
+            let Some(ref stems) = r.song_stems else {
+                return Err("Separate stems first (turn STEMS: ON with a loaded track).".into());
+            };
+            let title = r
+                .song_analysis
+                .as_ref()
+                .map(|a| a.title.clone())
+                .unwrap_or_else(|| "Song".into());
+            let mut analysis = analyze_song_pcm(
+                &title,
+                &stems.guitar,
+                stems.sample_rate,
+                s.a4_hz,
+                &tuning,
+                r.song_capo,
+            );
+            analysis.source_tag = "GUITAR STEM + VITERBI".into();
+            let count = analysis.segments.len();
+            let key_lbl = analysis.key_label.clone();
+            let bpm = analysis.bpm;
+            r.song_analysis = Some(analysis);
+            Ok((r.song_snapshot(), count, key_lbl, bpm))
+        });
+        match result {
+            Ok((snap, count, key_lbl, bpm)) => {
+                self.song_snap.set(snap);
+                self.ai_status.set(Some((
+                    true,
+                    format!(
+                        "Re-analyzed from isolated guitar stem: {} chords · {} · {} BPM.",
+                        count, key_lbl, bpm
+                    ),
+                )));
+            }
+            Err(e) => self.stem_status.set(Some((false, e))),
+        }
+    }
+
+    pub fn export_stem_wav(&self, guitar_only: bool) {
+        let res = RUNTIME.with(|rt| {
+            let r = rt.borrow();
+            let Some(ref stems) = r.song_stems else {
+                return Err("No separated stems available to export.".to_string());
+            };
+            let (filename, samples) = if guitar_only {
+                ("fretgrid-guitar.wav", stems.guitar.clone())
+            } else {
+                ("fretgrid-backing.wav", stems.backing_mix())
+            };
+            let wav = encode_wav_pcm16_bytes(&samples, stems.sample_rate.round() as u32);
+            crate::audio::trigger_wav_download(filename, &wav).map(|_| filename)
+        });
+        match res {
+            Ok(name) => self
+                .stem_status
+                .set(Some((true, format!("Downloaded {}", name)))),
+            Err(err) => self.stem_status.set(Some((false, err))),
+        }
+    }
+
+    pub fn run_cloud_neural_stems(&self) {
+        let state = *self;
+        let s = self.settings.get_untracked();
+        let cfg = s.stems.clone();
+        let shared_proxy = s.ai.cors_proxy_url.clone();
+        let api_key = self.stem_api_key.get_untracked();
+
+        let wav_opt = RUNTIME.with(|rt| {
+            let r = rt.borrow();
+            if r.song_pcm_mono.is_empty() {
+                None
+            } else {
+                // Use 16kHz WAV for fast, reliable cloud upload
+                Some(encode_wav_16k_bytes(&r.song_pcm_mono, r.song_pcm_sr, 180.0))
+            }
+        });
+
+        let Some(wav_bytes) = wav_opt else {
+            state.stem_status.set(Some((
+                false,
+                "Load an MP3/WAV file or click ▸ DEMO BACKING TRACK first.".into(),
+            )));
+            return;
+        };
+
+        state.stem_busy.set(true);
+        state.stem_status.set(Some((
+            true,
+            format!("Running cloud neural separation via {}...", cfg.backend.label()),
+        )));
+
+        wasm_bindgen_futures::spawn_local(async move {
+            let res =
+                crate::stem_client::separate_stems_cloud(&cfg, &shared_proxy, &api_key, &wav_bytes)
+                    .await;
+            state.stem_busy.set(false);
+            match res {
+                Ok(stems) => {
+                    let tag = stems.source_tag.clone();
+                    let dur = stems.duration_sec;
+                    let stems_on = state.settings.get_untracked().stems.enabled;
+                    let snap = RUNTIME.with(|rt| {
+                        let mut r = rt.borrow_mut();
+                        let _ = r.audio.load_stem_buffers(&stems);
+                        r.song_stems = Some(stems);
+                        if stems_on {
+                            apply_stem_playback_change(&mut r, true, true);
+                        }
+                        r.song_snapshot()
+                    });
+                    state.song_snap.set(snap);
+                    state.stem_status.set(Some((
+                        true,
+                        format!("Loaded {} ({:.1}s). Try GUITAR SOLO or ↻ RE-ANALYZE!", tag, dur),
+                    )));
+                }
+                Err(err) => state.stem_status.set(Some((false, err))),
+            }
+        });
+    }
+
+    pub fn load_uploaded_song_file(&self, file: web_sys::File) {
+        let state = *self;
+        let name = file.name();
+        let s = self.settings.get_untracked();
+        let tuning = s.tuning.tuning();
+        let stems_enabled = s.stems.enabled;
+        state.ai_busy.set(true);
+        state
+            .ai_status
+            .set(Some((true, format!("Decoding & analyzing '{}'...", name))));
+        wasm_bindgen_futures::spawn_local(async move {
+            match crate::audio::decode_audio_file_stereo(&file).await {
+                Ok((left, right, sr)) => {
+                    let mono: Vec<f32> = left
+                        .iter()
+                        .zip(right.iter())
+                        .map(|(&l, &r)| (l + r) * 0.5)
+                        .collect();
+                    let analysis = analyze_song_pcm(&name, &mono, sr, s.a4_hz, &tuning, 0);
+                    let seg_count = analysis.segments.len();
+                    let bpm = analysis.bpm;
+                    let key_lbl = analysis.key_label.clone();
+                    let stems_opt = if stems_enabled {
+                        Some(separate_stems_dsp(&left, &right, sr))
+                    } else {
+                        None
+                    };
+                    let snap = RUNTIME.with(|rt| {
+                        let mut r = rt.borrow_mut();
+                        r.song_pcm_mono = mono;
+                        r.song_pcm_left = left;
+                        r.song_pcm_right = right;
+                        r.song_pcm_sr = sr;
+                        let blob: web_sys::Blob = file.clone().into();
+                        r.song_orig_blob = Some(blob.clone());
+                        r.song_orig_wav.clear();
+                        r.song_analysis = Some(analysis);
+                        r.song_source_mode = SongSourceMode::File;
+                        r.song_capo = 0;
+                        r.song_loop_a = None;
+                        r.song_loop_b = None;
+                        r.loop_chord_on = false;
+                        r.looped_seg_idx = None;
+                        r.stem_mix = StemMixState::default();
+                        r.audio.clear_stem_buffers();
+                        if let Some(stems) = stems_opt {
+                            let _ = r.audio.load_stem_buffers(&stems);
+                            r.song_stems = Some(stems);
+                            apply_stem_playback_change(&mut r, true, true);
+                        } else {
+                            r.song_stems = None;
+                            let _ = r.audio.load_song_blob(&blob);
+                            let spd = r.song_speed;
+                            r.audio.set_song_speed(spd);
+                        }
+                        r.song_snapshot()
+                    });
+                    state.song_snap.set(snap);
+                    state.ai_busy.set(false);
+                    state.ai_status.set(Some((
+                        true,
+                        format!(
+                            "Analyzed '{}': {} chords · {} · {} BPM{}.",
+                            name,
+                            seg_count,
+                            key_lbl,
+                            bpm,
+                            if stems_enabled { " · 4 stems ready" } else { "" }
+                        ),
+                    )));
+                }
+                Err(err) => {
+                    state.ai_busy.set(false);
+                    state.ai_status.set(Some((false, err)));
+                }
+            }
+        });
+    }
+
     pub fn load_demo_song(&self) {
         let s = self.settings.get_untracked();
         let tuning = s.tuning.tuning();
+        let stems_enabled = s.stems.enabled;
         let sr = 48_000.0;
-        let pcm = generate_demo_song_pcm(sr, s.a4_hz);
+        let (left, right) = generate_demo_song_stereo(sr, s.a4_hz);
+        let mono: Vec<f32> = left
+            .iter()
+            .zip(right.iter())
+            .map(|(&l, &r)| (l + r) * 0.5)
+            .collect();
         let analysis = analyze_song_pcm(
             "Demo Backing Track (Em–G–D–C)",
-            &pcm,
+            &mono,
             sr,
             s.a4_hz,
             &tuning,
             0,
         );
-        let wav_bytes = encode_wav_16k_bytes(&pcm, sr, 20.0);
+        let orig_wav = encode_wav_pcm16_bytes(&mono, sr as u32);
+        let stems_opt = if stems_enabled {
+            Some(separate_stems_dsp(&left, &right, sr))
+        } else {
+            None
+        };
         let (snap, err_opt) = RUNTIME.with(|rt| {
             let mut r = rt.borrow_mut();
-            r.song_pcm_mono = pcm;
+            r.song_pcm_mono = mono;
+            r.song_pcm_left = left;
+            r.song_pcm_right = right;
             r.song_pcm_sr = sr;
+            r.song_orig_blob = None;
+            r.song_orig_wav = orig_wav.clone();
             r.song_analysis = Some(analysis);
             r.song_source_mode = SongSourceMode::File;
             r.song_capo = 0;
             r.song_loop_a = None;
             r.song_loop_b = None;
-            let load_err = r.audio.load_song_wav_bytes(&wav_bytes).err();
-            if load_err.is_none() {
-                r.audio.set_song_speed(r.song_speed);
-                let _ = r.audio.play_song_file();
-            }
+            r.loop_chord_on = false;
+            r.looped_seg_idx = None;
+            r.stem_mix = StemMixState::default();
+            r.audio.clear_stem_buffers();
+
+            let load_err = if let Some(stems) = stems_opt {
+                let err = r.audio.load_stem_buffers(&stems).err();
+                r.song_stems = Some(stems);
+                if err.is_none() {
+                    if (r.song_speed - 1.0).abs() < 0.01 {
+                        let gains = r.stem_mix.effective_gains();
+                        let _ = r.audio.play_stems_at(0.0, gains);
+                    } else {
+                        let mixed = r
+                            .song_stems
+                            .as_ref()
+                            .unwrap()
+                            .mix_with_gains(r.stem_mix.effective_gains());
+                        let wav = encode_wav_pcm16_bytes(
+                            &mixed,
+                            r.song_stems.as_ref().unwrap().sample_rate.round() as u32,
+                        );
+                        let spd = r.song_speed;
+                        let _ = r.audio.load_mixed_stem_wav_at(&wav, 0.0, spd, true);
+                    }
+                }
+                err
+            } else {
+                r.song_stems = None;
+                let err = r.audio.load_song_wav_bytes(&orig_wav).err();
+                if err.is_none() {
+                    let spd = r.song_speed;
+                    r.audio.set_song_speed(spd);
+                    let _ = r.audio.play_song_file();
+                }
+                err
+            };
             (r.song_snapshot(), load_err)
         });
         self.song_snap.set(snap);
@@ -755,24 +1409,37 @@ impl AppState {
         } else {
             self.ai_status.set(Some((
                 true,
-                "Loaded & analyzed built-in drums+bass+guitar backing track via local HPSS + Viterbi.".into(),
+                if stems_enabled {
+                    "Loaded stereo backing track (Em–G–D–C) · 4 local DSP stems auto-separated!".into()
+                } else {
+                    "Loaded & analyzed built-in drums+bass+guitar backing track via local HPSS + Viterbi.".into()
+                },
             )));
         }
     }
 
     pub fn start_tab_audio_capture(&self) {
         let state = *self;
+        let stems_enabled = self.settings.get_untracked().stems.enabled;
         wasm_bindgen_futures::spawn_local(async move {
             match crate::audio::request_tab_audio_stream().await {
                 Ok(stream) => {
                     let res = RUNTIME.with(|rt| {
                         let mut r = rt.borrow_mut();
-                        let ok = r.audio.attach_song_tab_stream(stream);
+                        let preset = if stems_enabled {
+                            r.stem_mix.preset
+                        } else {
+                            StemPreset::FullMix
+                        };
+                        let mon = r.tab_monitor_filtered;
+                        let ok = r.audio.attach_song_tab_stream(stream, preset, mon);
                         if ok.is_ok() {
                             r.live_song.reset();
                             r.song_analysis = None;
                             r.song_source_mode = SongSourceMode::TabAudio;
                             r.live_ai_timer = 0.0;
+                            r.loop_chord_on = false;
+                            r.looped_seg_idx = None;
                         }
                         (ok, r.song_snapshot())
                     });
@@ -781,7 +1448,7 @@ impl AppState {
                             state.song_snap.set(res.1);
                             state.ai_status.set(Some((
                                 true,
-                                "Capturing live browser tab audio! Play any YouTube/Spotify track.".into(),
+                                "Capturing live browser tab audio with Mid/Side guitar filter!".into(),
                             )));
                         }
                         Err(e) => state.ai_status.set(Some((false, e))),
@@ -945,3 +1612,46 @@ impl AppState {
         });
     }
 }
+
+fn apply_stem_playback_change(r: &mut RuntimeEngine, stems_enabled: bool, force_reload: bool) {
+    if r.song_source_mode == SongSourceMode::TabAudio {
+        let preset = if stems_enabled {
+            r.stem_mix.preset
+        } else {
+            StemPreset::FullMix
+        };
+        r.audio
+            .apply_tab_filter_mode(preset, r.tab_monitor_filtered);
+        return;
+    }
+    if !stems_enabled || r.song_stems.is_none() {
+        return;
+    }
+    let gains = r.stem_mix.effective_gains();
+    if (r.song_speed - 1.0).abs() < 0.01 {
+        if r.audio.using_stem_nodes && !force_reload {
+            r.audio.apply_stem_gains(gains);
+        } else {
+            let cur_t = r.audio.song_current_time();
+            let was_playing = r.audio.song_is_playing();
+            r.audio.apply_stem_gains(gains);
+            if was_playing {
+                let _ = r.audio.play_stems_at(cur_t, gains);
+            } else {
+                r.audio.using_stem_nodes = true;
+                r.audio.seek_song(cur_t);
+            }
+        }
+    } else {
+        let cur_t = r.audio.song_current_time();
+        let was_playing = r.audio.song_is_playing();
+        if let Some(ref stems) = r.song_stems {
+            let mixed = stems.mix_with_gains(gains);
+            let wav = encode_wav_pcm16_bytes(&mixed, stems.sample_rate.round() as u32);
+            let _ = r
+                .audio
+                .load_mixed_stem_wav_at(&wav, cur_t, r.song_speed, was_playing);
+        }
+    }
+}
+

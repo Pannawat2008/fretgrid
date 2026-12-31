@@ -19,13 +19,16 @@ const ALLOWED_HOSTS = new Set([
   "openrouter.ai",
   "generativelanguage.googleapis.com",
   "api.anthropic.com",
+  "api.replicate.com",
+  "replicate.delivery",
+  "pbxt.replicate.delivery",
 ]);
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers":
-    "Authorization, X-Api-Key, X-Goog-Api-Key, Content-Type, HTTP-Referer, X-Title",
+    "Authorization, X-Api-Key, X-Goog-Api-Key, Content-Type, HTTP-Referer, X-Title, Prefer",
   "Access-Control-Max-Age": "86400",
 };
 
@@ -69,6 +72,7 @@ export default {
       "content-type",
       "http-referer",
       "x-title",
+      "prefer",
     ]) {
       const val = request.headers.get(h);
       if (val) forwardHeaders.set(h, val);

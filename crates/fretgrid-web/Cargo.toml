@@ -42,6 +42,7 @@ web-sys = { version = "0.3", features = [
     "AudioParam",
     "AudioBuffer",
     "AudioBufferSourceNode",
+    "AudioScheduledSourceNode",
     "MediaStreamAudioSourceNode",
     "MediaElementAudioSourceNode",
     "ChannelSplitterNode",
@@ -63,6 +64,10 @@ web-sys = { version = "0.3", features = [
     "DisplayMediaStreamConstraints",
     "DragEvent",
     "DataTransfer",
+    "BiquadFilterNode",
+    "BiquadFilterType",
+    "HtmlAnchorElement",
+    "FormData",
 ] }
 console_error_panic_hook = "0.1"
 serde = { version = "1", features = ["derive"] }

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ai_provider::AiConfig;
+use crate::stems::StemConfig;
 use crate::tabs::TabExercise;
 use crate::theory::TuningId;
 use crate::trainer::TolerancePreset;
@@ -191,6 +192,7 @@ pub struct AppSettings {
     pub demo_pattern: DemoPattern,
     pub show_intervals: bool,
     pub ai: AiConfig,
+    pub stems: StemConfig,
 }
 
 impl Default for AppSettings {
@@ -213,6 +215,7 @@ impl Default for AppSettings {
             demo_pattern: DemoPattern::EmGdcStrum,
             show_intervals: false,
             ai: AiConfig::default(),
+            stems: StemConfig::default(),
         }
     }
 }

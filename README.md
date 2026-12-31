@@ -18,27 +18,35 @@ Live app: **https://pannawat2008.github.io/fretgrid/**
   - Direct electric guitar capture (`echoCancellation`, `noiseSuppression`, and `autoGainControl` explicitly disabled) with `ChannelSplitterNode` mono selection (`Ch 1 Left`, `Ch 2 Right`, `Mono Mix`).
   - Input gain, DC removal, hysteresis noise gate, **YIN pitch detection + parabolic interpolation** (sub-cent accuracy), and **4096-pt Radix-2 FFT HPCP chord recognition** across 120 chord templates.
   - **Built-in Virtual Guitar Demo Mode** powered by fractional-delay Karplus-Strong synthesis so you can test every visualizer and trainer without plugging in hardware.
-- **Five Integrated Learning Workspaces**
+- **Six Integrated Learning Workspaces**
   - `01 EXPLORER`: 14 scales & modes, dynamic CAGED 5-position overlays, triad inversions, and 36+ authentic open/barre chord voicings with strum/scale playback.
   - `02 TRAINER`: Guided *Chord Fluency*, *Scale Runner*, *Note Blitz*, and *CAGED Navigator* with Easy / Normal / Pro tolerance hold-lock grading.
   - `03 TAB PLAYER`: 14 progressive riffs & exercises with `Wait-for-Note` and `Tempo Sync` modes, A-B loop, 50%–125% speed, metronome, plus a **Custom ASCII Tab & Chord Progression Builder** saved to `localStorage`.
   - `04 EAR DRILLS`: *Find Note on String*, *Identify Interval*, and *Identify Chord Quality* accepting either live guitar input or direct click answers.
   - `05 SETTINGS`: USB interface/mic calibration, mono channel routing, gain & noise gate, `A4` reference (430–450 Hz), optional DI Clean Monitor (off by default), Demo patterns, Day/Night + 3 accent presets (`Industrial Instrument`, `Oscilloscope Amp-Rack`, `Laser Crimson`), and progress stats.
-  - `06 SONG AI`: Hybrid full-mix song chord analyzer combining instant client-side **HPSS-lite drum suppression + Viterbi HMM chord decoding** (file upload MP3/WAV/OGG/FLAC, live Browser Tab Audio capture for YouTube/Spotify, room mic, or built-in drums+bass+guitar demo backing track) with **BYOK AI Refinement** (`CheaperInference`, `OpenRouter`, `Google Gemini Direct`, `OpenAI`, or custom OpenAI-compatible endpoints). Features voice-led guitar voicings, automatic Key/BPM/Capo finder, pitch-preserving 50%–125% speed, A-B looping, live play-along guitar matching, and 1-click **Send to 03 TAB PLAYER**.
+  - `06 SONG AI`: Hybrid full-mix song chord analyzer combining instant client-side **HPSS-lite drum suppression + Viterbi HMM chord decoding** (file upload MP3/WAV/OGG/FLAC, live Browser Tab Audio capture for YouTube/Spotify, room mic, or built-in stereo drums+bass+guitar demo backing track) with a toggleable **Guitar Stem Separator Rack**, isolated chord playback & loop, and **BYOK AI Refinement** (`CheaperInference`, `OpenRouter`, `Google Gemini Direct`, `OpenAI`, or custom OpenAI-compatible endpoints). Features voice-led guitar voicings, automatic Key/BPM/Capo finder, pitch-preserving 50%–125% speed, A-B looping, live play-along guitar matching, and 1-click **Send to 03 TAB PLAYER**.
 
-## `06 SONG AI` & CheaperInference Setup
+## `06 SONG AI`, Guitar Stem Separator & CheaperInference Setup
 
 1. Open **06 SONG AI** and load any song (drop an MP3/WAV/OGG/FLAC, click **CAPTURE TAB AUDIO** for YouTube/Spotify in Chrome/Edge, select **ROOM MIC**, or click **▸ DEMO BACKING TRACK**).
-2. Local Rust/WASM HPSS + Viterbi decoding works **100% free & offline** with zero API keys.
-3. To refine chords, extensions (`7`, `maj7`, `m7`, `sus4`), sections, and strumming tips using **Bring-Your-Own-Key (BYOK)** AI:
-   - Your API key is stored in `sessionStorage` by default (cleared when you close the tab) unless you opt into **Remember Local**.
+2. Local Rust/WASM HPSS + Viterbi decoding and the **Guitar Stem Separator** (`Mid/Side` + 9-frame STFT HPSS + band masking with exact partition-of-unity reconstruction) work **100% free & offline** with zero API keys.
+   - Toggle **STEMS: ON / OFF** to bypass at 0 ms DSP cost when not needed.
+   - Switch presets instantly (`FULL MIX`, `GUITAR SOLO`, `MINUS GUITAR`, or press **`G`**), fine-tune **GUITAR / BACKING** levels, or expand **⊞ 4-STEM MIXER** for per-stem Mute/Solo/Volume and 1-click **`↓ EXPORT GUITAR.WAV` / `↓ EXPORT BACKING.WAV`** downloads.
+   - Click **↻ RE-ANALYZE FROM GUITAR STEM** to run chord detection strictly on the isolated guitar stem.
+   - Set **CHORD CLICK** to **ISOLATED GUITAR**, **SYNTH CHORD**, or **BOTH**, and toggle **⟳ LOOP CHORD** (**`R`**) to repeat any detected chord slice at 50%–125% pitch-preserved speed.
+   - On live **CAPTURE TAB AUDIO** streams, a low-latency Web Audio `Mid/Side` + Biquad filter switches live between full mix, guitar focus, and vocal/guitar cut (enable **MONITOR FILTERED TAB** with headphones to hear the filtered stream).
+3. Optional **Cloud Neural 6-Stem Separation** (`✦ CLOUD NEURAL 6-STEM` drawer):
+   - Supports **Replicate `htdemucs_6s`** (true 6-stem guitar/bass/drums/vocals/piano/other separation) or a **Custom Demucs HTTP Endpoint** (self-hosted/local/Colab).
+   - API keys are kept separate from settings in `sessionStorage` by default (opt-in `localStorage`).
+4. To refine chords, extensions (`7`, `maj7`, `m7`, `sus4`), sections, and strumming tips using **Bring-Your-Own-Key (BYOK)** AI:
+   - Your API key is stored in `sessionStorage` by default (cleared when you close the tab) unless you opt into **LOCAL: ON**.
    - **OpenRouter** (`https://openrouter.ai/api/v1`) and **Google Gemini Direct** (`https://generativelanguage.googleapis.com/v1beta`) allow direct browser calls from GitHub Pages.
-   - **CheaperInference** (`https://api.cheaperinference.com/v1` or `/gemini/v1beta`): as of late 2026, `GET /v1/models` enables CORS while `POST` endpoints omit browser CORS headers. Deploy the included allowlisted Cloudflare Worker ([workers/cors-proxy.js](workers/cors-proxy.js)) in ~1 minute:
+   - **CheaperInference** (`https://api.cheaperinference.com/v1` or `/gemini/v1beta`) and **Replicate** (`https://api.replicate.com/v1`): deploy the included allowlisted Cloudflare Worker ([workers/cors-proxy.js](workers/cors-proxy.js)) in ~1 minute (allowlists CheaperInference, OpenAI, OpenRouter, Gemini, Anthropic, and Replicate):
      ```bash
      npm i -g wrangler
      wrangler deploy workers/cors-proxy.js --name fretgrid-cors-proxy --compatibility-date 2025-01-01
      ```
-     Then paste `https://fretgrid-cors-proxy.<your-subdomain>.workers.dev/?url=` into **CORS Proxy URL** in `06 SONG AI`.
+     Then paste `https://fretgrid-cors-proxy.<your-subdomain>.workers.dev/?url=` into **CORS Proxy URL** in `06 SONG AI` (shared by both AI refinement and Cloud Neural 6-Stem separation).
 
 ## Electric Guitar USB Interface Setup
 
@@ -59,6 +67,8 @@ Live app: **https://pannawat2008.github.io/fretgrid/**
 | `T` | Toggle Day / Night Theme |
 | `F` | Toggle Stage Fullscreen |
 | `Esc` | Exit Stage Fullscreen |
+| `G` | Cycle Guitar Stem Mode (`06 SONG AI`) |
+| `R` | Toggle Chord Loop (`06 SONG AI`) |
 
 ## Local Development
 

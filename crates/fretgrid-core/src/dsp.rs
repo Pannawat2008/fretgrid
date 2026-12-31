@@ -716,6 +716,21 @@ pub fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
     }
 }
 
+/// Iterative in-place inverse Radix-2 FFT (`re.len()` must be a power of 2).
+pub fn ifft_in_place(re: &mut [f32], im: &mut [f32]) {
+    let n = re.len();
+    debug_assert_eq!(n, im.len());
+    for v in im.iter_mut() {
+        *v = -*v;
+    }
+    fft_in_place(re, im);
+    let inv = 1.0 / n as f32;
+    for i in 0..n {
+        re[i] *= inv;
+        im[i] = -im[i] * inv;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
