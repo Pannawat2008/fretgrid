@@ -1,17 +1,21 @@
 use std::cell::RefCell;
 
 use fretgrid_core::chords::chord_voicings;
+use fretgrid_core::song_ai::encode_wav_16k_bytes;
 use fretgrid_core::tabs::builtin_exercises;
 use fretgrid_core::{
-    AppSettings, AudioTelemetry, CagedShape, ChordQuality, DemoStreamer, DspConfig, DspEngine,
-    EarDrillKind, EarDrillState, FeedbackKind, PitchClass, PracticeDrillKind, PracticeTarget,
-    PracticeTrainer, ScaleKind, TabExercise, TabPlaybackMode, TabPlayerState, TriadQuality,
-    TriadSet, UserProgress,
+    analyze_song_pcm, encode_wav_16k_base64, generate_demo_song_pcm, AiConfig, AppSettings,
+    AudioTelemetry, CagedShape, ChordQuality, DemoStreamer, DspConfig, DspEngine, EarDrillKind,
+    EarDrillState, FeedbackKind, LiveSongAnalyzer, PitchClass, PracticeDrillKind, PracticeTarget,
+    PracticeTrainer, ScaleKind, SongAnalysis, TabExercise, TabPlaybackMode, TabPlayerState,
+    TriadQuality, TriadSet, UserProgress,
 };
 use leptos::prelude::*;
 
 use crate::audio::{AudioInputDevice, AudioManager};
-use crate::storage::{load_progress, load_settings, save_progress, save_settings};
+use crate::storage::{
+    load_api_key, load_progress, load_settings, save_api_key, save_progress, save_settings,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WorkspaceTab {
@@ -21,16 +25,42 @@ pub enum WorkspaceTab {
     TabPlayer,
     EarDrills,
     Settings,
+    SongAi,
 }
 
 impl WorkspaceTab {
-    pub const ALL: [(WorkspaceTab, &'static str); 5] = [
+    pub const ALL: [(WorkspaceTab, &'static str); 6] = [
         (WorkspaceTab::Explorer, "01 EXPLORER"),
         (WorkspaceTab::Trainer, "02 TRAINER"),
         (WorkspaceTab::TabPlayer, "03 TAB PLAYER"),
         (WorkspaceTab::EarDrills, "04 EAR DRILLS"),
         (WorkspaceTab::Settings, "05 SETTINGS"),
+        (WorkspaceTab::SongAi, "06 SONG AI"),
     ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SongSourceMode {
+    #[default]
+    None,
+    File,
+    TabAudio,
+    RoomMic,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SongSnapshot {
+    pub source_mode: SongSourceMode,
+    pub analysis: Option<SongAnalysis>,
+    pub current_sec: f32,
+    pub duration_sec: f32,
+    pub playing: bool,
+    pub speed: f32,
+    pub capo: u8,
+    pub loop_a: Option<f32>,
+    pub loop_b: Option<f32>,
+    pub active_seg_idx: Option<usize>,
+    pub guitar_matches_chord: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -175,6 +205,18 @@ pub struct RuntimeEngine {
     pub hover_pos: Option<(usize, u8)>,
     pub last_ts_ms: f64,
     pub frame_count: u64,
+
+    // Song AI state
+    pub live_song: LiveSongAnalyzer,
+    pub song_analysis: Option<SongAnalysis>,
+    pub song_pcm_mono: Vec<f32>,
+    pub song_pcm_sr: f32,
+    pub song_source_mode: SongSourceMode,
+    pub song_capo: u8,
+    pub song_speed: f32,
+    pub song_loop_a: Option<f32>,
+    pub song_loop_b: Option<f32>,
+    pub live_ai_timer: f32,
 }
 
 impl RuntimeEngine {
@@ -201,6 +243,73 @@ impl RuntimeEngine {
             hover_pos: None,
             last_ts_ms: 0.0,
             frame_count: 0,
+            live_song: LiveSongAnalyzer::new(),
+            song_analysis: None,
+            song_pcm_mono: Vec::new(),
+            song_pcm_sr: 48_000.0,
+            song_source_mode: SongSourceMode::None,
+            song_capo: 0,
+            song_speed: 1.0,
+            song_loop_a: None,
+            song_loop_b: None,
+            live_ai_timer: 0.0,
+        }
+    }
+
+    pub fn song_snapshot(&self) -> SongSnapshot {
+        let (current_sec, duration_sec, playing) = match self.song_source_mode {
+            SongSourceMode::File => {
+                let dur = self
+                    .audio
+                    .song_duration()
+                    .max(self.song_analysis.as_ref().map(|a| a.duration_sec).unwrap_or(0.0));
+                (
+                    self.audio.song_current_time(),
+                    dur,
+                    self.audio.song_is_playing(),
+                )
+            }
+            SongSourceMode::TabAudio | SongSourceMode::RoomMic => (
+                self.live_song.elapsed_sec,
+                self.live_song.elapsed_sec.max(1.0),
+                true,
+            ),
+            SongSourceMode::None => (0.0, 0.0, false),
+        };
+        let active_seg_idx = match self.song_source_mode {
+            SongSourceMode::File => self
+                .song_analysis
+                .as_ref()
+                .and_then(|a| a.segment_index_at(current_sec)),
+            SongSourceMode::TabAudio | SongSourceMode::RoomMic => self
+                .song_analysis
+                .as_ref()
+                .and_then(|a| a.segments.len().checked_sub(1)),
+            SongSourceMode::None => None,
+        };
+        let guitar_matches_chord = match (
+            self.song_analysis
+                .as_ref()
+                .and_then(|a| active_seg_idx.and_then(|i| a.segments.get(i))),
+            self.telemetry.chord.as_ref(),
+        ) {
+            (Some(seg), Some(ch)) => {
+                ch.root == seg.root && ch.quality.core_intervals() == seg.quality.core_intervals()
+            }
+            _ => false,
+        };
+        SongSnapshot {
+            source_mode: self.song_source_mode,
+            analysis: self.song_analysis.clone(),
+            current_sec,
+            duration_sec,
+            playing,
+            speed: self.song_speed,
+            capo: self.song_capo,
+            loop_a: self.song_loop_a,
+            loop_b: self.song_loop_b,
+            active_seg_idx,
+            guitar_matches_chord,
         }
     }
 
@@ -342,6 +451,14 @@ pub struct AppState {
     pub trainer_snap: RwSignal<TrainerSnapshot>,
     pub tab_snap: RwSignal<TabSnapshot>,
     pub ear_snap: RwSignal<EarSnapshot>,
+    pub song_snap: RwSignal<SongSnapshot>,
+
+    // BYOK AI Provider state (API key kept separate from AppSettings)
+    pub api_key: RwSignal<String>,
+    pub ai_models: RwSignal<Vec<String>>,
+    pub ai_busy: RwSignal<bool>,
+    pub ai_status: RwSignal<Option<(bool, String)>>,
+    pub ai_requests_count: RwSignal<u32>,
 }
 
 impl AppState {
@@ -349,6 +466,7 @@ impl AppState {
         let loaded_settings = load_settings();
         crate::storage::apply_theme(loaded_settings.theme, loaded_settings.accent);
         let loaded_progress = load_progress();
+        let loaded_key = load_api_key(loaded_settings.ai.persist_key_local);
 
         let state = Self {
             settings: RwSignal::new(loaded_settings.clone()),
@@ -371,6 +489,12 @@ impl AppState {
             trainer_snap: RwSignal::new(TrainerSnapshot::default()),
             tab_snap: RwSignal::new(TabSnapshot::default()),
             ear_snap: RwSignal::new(EarSnapshot::default()),
+            song_snap: RwSignal::new(SongSnapshot::default()),
+            api_key: RwSignal::new(loaded_key),
+            ai_models: RwSignal::new(Vec::new()),
+            ai_busy: RwSignal::new(false),
+            ai_status: RwSignal::new(None),
+            ai_requests_count: RwSignal::new(0),
         };
 
         RUNTIME.with(|rt| {
@@ -575,6 +699,249 @@ impl AppState {
                 }
             };
             r.audio.play_pcm(&pcm, sr);
+        });
+    }
+
+    pub fn set_api_key(&self, key: String) {
+        let persist = self.settings.get_untracked().ai.persist_key_local;
+        save_api_key(&key, persist);
+        self.api_key.set(key);
+    }
+
+    pub fn update_ai_config(&self, f: impl FnOnce(&mut AiConfig)) {
+        let mut persist_flag = false;
+        self.update_settings(|s| {
+            f(&mut s.ai);
+            persist_flag = s.ai.persist_key_local;
+        });
+        let cur_key = self.api_key.get_untracked();
+        save_api_key(&cur_key, persist_flag);
+    }
+
+    pub fn load_demo_song(&self) {
+        let s = self.settings.get_untracked();
+        let tuning = s.tuning.tuning();
+        let sr = 48_000.0;
+        let pcm = generate_demo_song_pcm(sr, s.a4_hz);
+        let analysis = analyze_song_pcm(
+            "Demo Backing Track (Em–G–D–C)",
+            &pcm,
+            sr,
+            s.a4_hz,
+            &tuning,
+            0,
+        );
+        let wav_bytes = encode_wav_16k_bytes(&pcm, sr, 20.0);
+        let (snap, err_opt) = RUNTIME.with(|rt| {
+            let mut r = rt.borrow_mut();
+            r.song_pcm_mono = pcm;
+            r.song_pcm_sr = sr;
+            r.song_analysis = Some(analysis);
+            r.song_source_mode = SongSourceMode::File;
+            r.song_capo = 0;
+            r.song_loop_a = None;
+            r.song_loop_b = None;
+            let load_err = r.audio.load_song_wav_bytes(&wav_bytes).err();
+            if load_err.is_none() {
+                r.audio.set_song_speed(r.song_speed);
+                let _ = r.audio.play_song_file();
+            }
+            (r.song_snapshot(), load_err)
+        });
+        self.song_snap.set(snap);
+        if let Some(err) = err_opt {
+            self.ai_status
+                .set(Some((false, format!("Demo track analysed locally (audio playback note: {})", err))));
+        } else {
+            self.ai_status.set(Some((
+                true,
+                "Loaded & analyzed built-in drums+bass+guitar backing track via local HPSS + Viterbi.".into(),
+            )));
+        }
+    }
+
+    pub fn start_tab_audio_capture(&self) {
+        let state = *self;
+        wasm_bindgen_futures::spawn_local(async move {
+            match crate::audio::request_tab_audio_stream().await {
+                Ok(stream) => {
+                    let res = RUNTIME.with(|rt| {
+                        let mut r = rt.borrow_mut();
+                        let ok = r.audio.attach_song_tab_stream(stream);
+                        if ok.is_ok() {
+                            r.live_song.reset();
+                            r.song_analysis = None;
+                            r.song_source_mode = SongSourceMode::TabAudio;
+                            r.live_ai_timer = 0.0;
+                        }
+                        (ok, r.song_snapshot())
+                    });
+                    match res.0 {
+                        Ok(_) => {
+                            state.song_snap.set(res.1);
+                            state.ai_status.set(Some((
+                                true,
+                                "Capturing live browser tab audio! Play any YouTube/Spotify track.".into(),
+                            )));
+                        }
+                        Err(e) => state.ai_status.set(Some((false, e))),
+                    }
+                }
+                Err(e) => state.ai_status.set(Some((false, e))),
+            }
+        });
+    }
+
+    pub fn set_song_capo(&self, capo: u8) {
+        let s = self.settings.get_untracked();
+        let tuning = s.tuning.tuning();
+        let snap = RUNTIME.with(|rt| {
+            let mut r = rt.borrow_mut();
+            let c = capo.min(7);
+            r.song_capo = c;
+            if let Some(ref mut a) = r.song_analysis {
+                a.reapply_capo(&tuning, c);
+            }
+            r.song_snapshot()
+        });
+        self.song_snap.set(snap);
+    }
+
+    pub fn send_song_to_tab_player(&self) {
+        let s = self.settings.get_untracked();
+        let tab_opt = RUNTIME.with(|rt| {
+            let mut r = rt.borrow_mut();
+            let ex = r.song_analysis.as_ref()?.to_tab_exercise(s.tuning);
+            r.tab_player.load_exercise(ex.clone());
+            Some((ex, r.tab_snapshot(&s)))
+        });
+        if let Some((ex, snap)) = tab_opt {
+            self.tab_snap.set(snap);
+            self.update_progress(|p| {
+                p.custom_exercises.retain(|c| c.id != ex.id);
+                p.custom_exercises.push(ex);
+            });
+            self.active_tab.set(WorkspaceTab::TabPlayer);
+        }
+    }
+
+    pub fn fetch_ai_models(&self) {
+        let state = *self;
+        let cfg = self.settings.get_untracked().ai;
+        let key = self.api_key.get_untracked();
+        state.ai_busy.set(true);
+        state.ai_status.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            let res = crate::ai_client::fetch_models(&cfg, &key).await;
+            state.ai_busy.set(false);
+            match res {
+                Ok(models) => {
+                    let count = models.len();
+                    state.ai_models.set(models);
+                    state
+                        .ai_status
+                        .set(Some((true, format!("Loaded {} models from {}.", count, cfg.provider.label()))));
+                }
+                Err(err) => state.ai_status.set(Some((false, err))),
+            }
+        });
+    }
+
+    pub fn refine_song_ai(&self) {
+        let state = *self;
+        let s = self.settings.get_untracked();
+        let cfg = s.ai.clone();
+        let key = self.api_key.get_untracked();
+        let tuning = s.tuning.tuning();
+
+        if key.trim().is_empty() {
+            state.ai_status.set(Some((
+                false,
+                "Enter an API key first (e.g. CheaperInference ci_live_..., OpenRouter, or Gemini key).".into(),
+            )));
+            return;
+        }
+
+        let prep = RUNTIME.with(|rt| {
+            let r = rt.borrow();
+            let draft = match r.song_source_mode {
+                SongSourceMode::TabAudio | SongSourceMode::RoomMic => {
+                    let live = r.live_song.snapshot_analysis("Live Stream Capture");
+                    if live.segments.is_empty() {
+                        None
+                    } else {
+                        Some(live)
+                    }
+                }
+                _ => r.song_analysis.clone(),
+            }?;
+            let wav_b64 = if cfg.analysis_mode == fretgrid_core::AiAnalysisMode::AudioPlusChroma {
+                match r.song_source_mode {
+                    SongSourceMode::TabAudio | SongSourceMode::RoomMic => {
+                        let buf = r.live_song.recent_pcm_16k();
+                        if buf.len() > 4000 {
+                            Some(encode_wav_16k_base64(&buf, 16_000.0, 12.0))
+                        } else {
+                            None
+                        }
+                    }
+                    _ if !r.song_pcm_mono.is_empty() => Some(encode_wav_16k_base64(
+                        &r.song_pcm_mono,
+                        r.song_pcm_sr,
+                        16.0,
+                    )),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            Some((draft, wav_b64, r.song_capo))
+        });
+
+        let Some((draft, wav_b64, capo)) = prep else {
+            state.ai_status.set(Some((
+                false,
+                "Load a song, start Tab Audio/Mic, or click ▸ DEMO BACKING TRACK first.".into(),
+            )));
+            return;
+        };
+
+        state.ai_busy.set(true);
+        state.ai_status.set(Some((true, format!("Sending chord analysis to {} ({})...", cfg.provider.label(), cfg.effective_model()))));
+        state.ai_requests_count.update(|c| *c += 1);
+
+        wasm_bindgen_futures::spawn_local(async move {
+            let res = crate::ai_client::refine_song_with_ai(
+                &cfg,
+                &key,
+                &draft,
+                wav_b64.as_deref(),
+                &tuning,
+                capo,
+            )
+            .await;
+            state.ai_busy.set(false);
+            match res {
+                Ok(refined) => {
+                    let count = refined.segments.len();
+                    let snap = RUNTIME.with(|rt| {
+                        let mut r = rt.borrow_mut();
+                        r.song_analysis = Some(refined);
+                        r.song_snapshot()
+                    });
+                    state.song_snap.set(snap);
+                    state.ai_status.set(Some((
+                        true,
+                        format!(
+                            "AI refined {} chord segments via {} ({}).",
+                            count,
+                            cfg.provider.label(),
+                            cfg.effective_model()
+                        ),
+                    )));
+                }
+                Err(err) => state.ai_status.set(Some((false, err))),
+            }
         });
     }
 }

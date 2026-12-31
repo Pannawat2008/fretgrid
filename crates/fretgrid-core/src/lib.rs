@@ -1,15 +1,23 @@
+pub mod ai_provider;
 pub mod chords;
 pub mod dsp;
 pub mod scales;
+pub mod song_ai;
 pub mod stats;
 pub mod synth;
 pub mod tabs;
 pub mod theory;
 pub mod trainer;
 
+pub use ai_provider::{AiAnalysisMode, AiConfig, AiProviderPreset, AuthHeaderKind};
 pub use chords::{BarreInfo, ChordQuality, ChordVoicing};
 pub use dsp::{AudioTelemetry, ChordReading, DspConfig, DspEngine, PitchReading, StringVibration};
 pub use scales::{CagedShape, ScaleKind, TriadPosition, TriadQuality, TriadSet};
+pub use song_ai::{
+    analyze_song_pcm, choose_voice_led_voicing, encode_wav_16k_base64, encode_wav_16k_bytes,
+    generate_demo_song_pcm, suggest_capo, CapoSuggestion, ChordSegment, LiveSongAnalyzer,
+    SongAnalysis,
+};
 pub use stats::{
     AccentPreset, AppSettings, AudioChannelMode, DemoPattern, FretRange, FretboardOrientation,
     ModeStats, ThemeMode, UserProgress, VisualizerDeckMode,

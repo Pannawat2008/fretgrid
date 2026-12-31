@@ -3,9 +3,14 @@ use web_sys::window;
 
 const SETTINGS_KEY: &str = "fretgrid_settings_v1";
 const PROGRESS_KEY: &str = "fretgrid_progress_v1";
+const API_KEY_STORAGE: &str = "fretgrid_ai_api_key_v1";
 
 fn local_storage() -> Option<web_sys::Storage> {
     window()?.local_storage().ok()?
+}
+
+fn session_storage() -> Option<web_sys::Storage> {
+    window()?.session_storage().ok()?
 }
 
 pub fn load_settings() -> AppSettings {
@@ -47,5 +52,53 @@ pub fn load_progress() -> UserProgress {
 pub fn save_progress(progress: &UserProgress) {
     if let (Some(storage), Ok(json)) = (local_storage(), serde_json::to_string(progress)) {
         let _ = storage.set_item(PROGRESS_KEY, &json);
+    }
+}
+
+/// Loads API key from sessionStorage first, then localStorage if `persist_local` is true.
+pub fn load_api_key(persist_local: bool) -> String {
+    if let Some(ss) = session_storage() {
+        if let Ok(Some(v)) = ss.get_item(API_KEY_STORAGE) {
+            if !v.is_empty() {
+                return v;
+            }
+        }
+    }
+    if persist_local {
+        if let Some(ls) = local_storage() {
+            if let Ok(Some(v)) = ls.get_item(API_KEY_STORAGE) {
+                return v;
+            }
+        }
+    }
+    String::new()
+}
+
+/// Saves API key to sessionStorage (default) or localStorage (opt-in), clearing the other.
+pub fn save_api_key(key: &str, persist_local: bool) {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        if let Some(ss) = session_storage() {
+            let _ = ss.remove_item(API_KEY_STORAGE);
+        }
+        if let Some(ls) = local_storage() {
+            let _ = ls.remove_item(API_KEY_STORAGE);
+        }
+        return;
+    }
+    if persist_local {
+        if let Some(ls) = local_storage() {
+            let _ = ls.set_item(API_KEY_STORAGE, trimmed);
+        }
+        if let Some(ss) = session_storage() {
+            let _ = ss.remove_item(API_KEY_STORAGE);
+        }
+    } else {
+        if let Some(ss) = session_storage() {
+            let _ = ss.set_item(API_KEY_STORAGE, trimmed);
+        }
+        if let Some(ls) = local_storage() {
+            let _ = ls.remove_item(API_KEY_STORAGE);
+        }
     }
 }

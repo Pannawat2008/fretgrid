@@ -17,10 +17,11 @@ use crate::components::ear_drill::EarDrillPanel;
 use crate::components::explorer::ExplorerPanel;
 use crate::components::header::Header;
 use crate::components::settings::SettingsPanel;
+use crate::components::song_ai::SongAiPanel;
 use crate::components::stage::HeroStage;
 use crate::components::tab_player::TabPlayerPanel;
 use crate::components::trainer::TrainerPanel;
-use crate::state::{AppState, ExplorerMode, RuntimeEngine, WorkspaceTab, RUNTIME};
+use crate::state::{AppState, ExplorerMode, RuntimeEngine, SongSourceMode, WorkspaceTab, RUNTIME};
 
 fn build_overlay(
     state: AppState,
@@ -234,6 +235,49 @@ fn build_overlay(
                 });
             }
         }
+        WorkspaceTab::SongAi => {
+            let active_seg = match runtime.song_source_mode {
+                SongSourceMode::File => {
+                    let t = runtime.audio.song_current_time();
+                    runtime
+                        .song_analysis
+                        .as_ref()
+                        .and_then(|a| a.segment_index_at(t).and_then(|i| a.segments.get(i)))
+                }
+                SongSourceMode::TabAudio | SongSourceMode::RoomMic => runtime
+                    .song_analysis
+                    .as_ref()
+                    .and_then(|a| a.segments.last()),
+                SongSourceMode::None => None,
+            };
+            if let Some(seg) = active_seg {
+                for (st, fret_opt) in seg.voicing_frets.iter().enumerate() {
+                    match fret_opt {
+                        None => ov.muted_strings[st] = true,
+                        Some(f) => {
+                            if *f == 0 {
+                                ov.open_strings[st] = true;
+                            }
+                            let pc = tuning.pitch_class_at(st, *f);
+                            let semi = seg.root.interval_to(pc);
+                            ov.target_frets.push((st, *f));
+                            ov.markers.push(FretMarker {
+                                string_idx: st,
+                                fret: *f,
+                                is_root: semi == 0,
+                                label: if s.show_intervals {
+                                    Interval::from_semitones(semi).short.to_string()
+                                } else {
+                                    pc.name_sharp().to_string()
+                                },
+                                is_target: true,
+                                is_chord_tone: true,
+                            });
+                        }
+                    }
+                }
+            }
+        }
     }
 
     ov
@@ -328,10 +372,13 @@ pub fn App() -> impl IntoView {
             let mut push_trainer = false;
             let mut push_tab = false;
             let mut push_ear = false;
+            let mut push_song = false;
+            let mut trigger_live_ai = false;
             let mut hud_snap = None;
             let mut trainer_snap = None;
             let mut tab_snap = None;
             let mut ear_snap = None;
+            let mut song_snap = None;
             let mut trainer_streak = 0u32;
             let mut ear_streak = 0u32;
 
@@ -346,13 +393,13 @@ pub fn App() -> impl IntoView {
                 r.frame_count = r.frame_count.wrapping_add(1);
 
                 // Pull PCM frame from live USB/mic OR built-in Karplus-Strong DemoStreamer
-                let tel = if r.audio.listening {
-                    let frame = r
-                        .audio
-                        .read_time_domain()
-                        .map(|s| s.to_vec())
-                        .unwrap_or_default();
-                    r.dsp.process_frame(&frame, dt_sec, &tuning)
+                let live_mic_frame = if r.audio.listening {
+                    r.audio.read_time_domain().map(|s| s.to_vec())
+                } else {
+                    None
+                };
+                let tel = if let Some(ref frame) = live_mic_frame {
+                    r.dsp.process_frame(frame, dt_sec, &tuning)
                 } else if demo_on {
                     let frame = r.demo.step(dt_sec, &tuning);
                     r.dsp.process_frame(&frame, dt_sec, &tuning)
@@ -360,6 +407,52 @@ pub fn App() -> impl IntoView {
                     r.dsp.process_frame(&[], dt_sec, &tuning)
                 };
                 r.telemetry = tel;
+
+                // Dual-stream Song AI pipeline (simultaneous with electric guitar input!)
+                match r.song_source_mode {
+                    SongSourceMode::File => {
+                        if let (Some(a), Some(b)) = (r.song_loop_a, r.song_loop_b) {
+                            if b > a + 0.2 && r.audio.song_is_playing() && r.audio.song_current_time() >= b {
+                                r.audio.seek_song(a);
+                            }
+                        }
+                    }
+                    SongSourceMode::TabAudio => {
+                        let sr = r.audio.current_sample_rate();
+                        if let Some(frame) = r.audio.read_song_time_domain().map(|s| s.to_vec()) {
+                            let capo = r.song_capo;
+                            if r.live_song.process_live(&frame, sr, dt_sec, settings.a4_hz, &tuning, capo) {
+                                r.song_analysis = Some(r.live_song.snapshot_analysis("Live Tab Stream"));
+                                push_song = true;
+                            }
+                        }
+                        if settings.ai.live_assist_enabled && !r.live_song.recent_segments.is_empty() {
+                            r.live_ai_timer += dt_sec;
+                            if r.live_ai_timer >= settings.ai.live_interval_sec.max(6) as f32 {
+                                r.live_ai_timer = 0.0;
+                                trigger_live_ai = true;
+                            }
+                        }
+                    }
+                    SongSourceMode::RoomMic => {
+                        let sr = r.audio.current_sample_rate();
+                        if let Some(ref frame) = live_mic_frame {
+                            let capo = r.song_capo;
+                            if r.live_song.process_live(frame, sr, dt_sec, settings.a4_hz, &tuning, capo) {
+                                r.song_analysis = Some(r.live_song.snapshot_analysis("Live Room Mic"));
+                                push_song = true;
+                            }
+                        }
+                        if settings.ai.live_assist_enabled && !r.live_song.recent_segments.is_empty() {
+                            r.live_ai_timer += dt_sec;
+                            if r.live_ai_timer >= settings.ai.live_interval_sec.max(6) as f32 {
+                                r.live_ai_timer = 0.0;
+                                trigger_live_ai = true;
+                            }
+                        }
+                    }
+                    SongSourceMode::None => {}
+                }
 
                 // Update active learning workspace state machine
                 let tel_clone = r.telemetry.clone();
@@ -460,6 +553,9 @@ pub fn App() -> impl IntoView {
                     if r.tab_player.playing {
                         push_tab = true;
                     }
+                    if tab_mode == WorkspaceTab::SongAi && r.song_source_mode != SongSourceMode::None {
+                        push_song = true;
+                    }
                 }
                 if push_trainer {
                     trainer_snap = Some(r.trainer_snapshot());
@@ -469,6 +565,9 @@ pub fn App() -> impl IntoView {
                 }
                 if push_ear {
                     ear_snap = Some(r.ear_snapshot(&settings));
+                }
+                if push_song {
+                    song_snap = Some(r.song_snapshot());
                 }
             });
 
@@ -483,6 +582,12 @@ pub fn App() -> impl IntoView {
             }
             if let Some(e) = ear_snap {
                 state.ear_snap.set(e);
+            }
+            if let Some(sg) = song_snap {
+                state.song_snap.set(sg);
+            }
+            if trigger_live_ai && !state.ai_busy.get_untracked() && !state.api_key.get_untracked().trim().is_empty() {
+                state.refine_song_ai();
             }
             if discrete_trainer_hit {
                 state.update_progress(|p| p.record_hit("trainer", trainer_streak));
@@ -544,6 +649,7 @@ pub fn App() -> impl IntoView {
                             WorkspaceTab::TabPlayer => view! { <TabPlayerPanel /> }.into_any(),
                             WorkspaceTab::EarDrills => view! { <EarDrillPanel /> }.into_any(),
                             WorkspaceTab::Settings => view! { <SettingsPanel /> }.into_any(),
+                            WorkspaceTab::SongAi => view! { <SongAiPanel /> }.into_any(),
                         }}
                     </div>
                 </section>

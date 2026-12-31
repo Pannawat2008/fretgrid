@@ -598,3 +598,143 @@ input[type="range"]::-moz-range-thumb {
   background: var(--bg-void);
   color: var(--ink-primary);
 }
+
+/* =========================================================
+   06 SONG AI — Chord Timeline, Drop Zone & Provider Panel
+   ========================================================= */
+.song-grid {
+  display: grid;
+  grid-template-columns: 1.55fr 1fr;
+  gap: var(--sp-4);
+  align-items: start;
+}
+
+.song-now-next {
+  display: grid;
+  grid-template-columns: 1.25fr 0.75fr;
+  gap: var(--sp-3);
+}
+
+.chord-hero-card {
+  border: var(--border-w) solid var(--border-frame);
+  background: var(--bg-void);
+  padding: var(--sp-3) var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chord-hero-symbol {
+  font-family: var(--font-display);
+  font-size: 48px;
+  font-weight: 700;
+  line-height: 1.0;
+  letter-spacing: 0.03em;
+  color: var(--accent-1);
+}
+
+.chord-next-symbol {
+  font-family: var(--font-display);
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--accent-2);
+}
+
+.drop-zone {
+  border: 2px dashed var(--border-strong);
+  background: var(--bg-void);
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.drop-zone:hover {
+  border-color: var(--accent-1);
+}
+
+.chord-timeline {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  border: var(--border-w) solid var(--border-frame);
+  background: var(--bg-void);
+  padding: 8px;
+  min-height: 92px;
+  align-items: stretch;
+}
+
+.chord-block {
+  min-width: 78px;
+  flex-shrink: 0;
+  padding: 8px 10px;
+  border: var(--hairline) solid var(--border-strong);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 100ms ease, background 100ms ease;
+}
+
+.chord-block:hover {
+  border-color: var(--border-frame);
+  background: var(--bg-elevated);
+}
+
+.chord-block.active {
+  background: var(--accent-1);
+  color: var(--accent-1-ink);
+  border: var(--border-w) solid var(--ink-primary);
+}
+
+.chord-block.active .chord-block-meta {
+  color: var(--accent-1-ink);
+  opacity: 0.85;
+}
+
+.chord-block-symbol {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.05;
+}
+
+.chord-block-meta {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+}
+
+.proxy-code {
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--bg-void);
+  border: var(--hairline) solid var(--border-strong);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre;
+  color: var(--ink-secondary);
+}
+
+@media (max-width: 1120px) {
+  .song-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 760px) {
+  .song-now-next {
+    grid-template-columns: 1fr;
+  }
+}

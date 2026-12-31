@@ -1,3 +1,4 @@
+mod ai_client;
 mod app;
 mod audio;
 mod canvas;

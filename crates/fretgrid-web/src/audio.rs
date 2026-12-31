@@ -1,13 +1,14 @@
 use fretgrid_core::dsp::FFT_SIZE;
 use fretgrid_core::{AudioChannelMode, Synth};
-use js_sys::{Array, Object, Promise, Reflect};
+use js_sys::{Array, ArrayBuffer, Object, Promise, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    window, AnalyserNode, AudioContext, AudioContextState, ChannelSplitterNode,
-    DynamicsCompressorNode, GainNode, MediaDeviceInfo, MediaDeviceKind, MediaStream,
-    MediaStreamAudioSourceNode, MediaStreamConstraints,
+    window, AnalyserNode, AudioBuffer, AudioContext, AudioContextState, Blob, BlobPropertyBag,
+    ChannelSplitterNode, DisplayMediaStreamConstraints, DynamicsCompressorNode, File, GainNode,
+    HtmlAudioElement, MediaDeviceInfo, MediaDeviceKind, MediaElementAudioSourceNode, MediaStream,
+    MediaStreamAudioSourceNode, MediaStreamConstraints, Url,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +31,16 @@ pub struct AudioManager {
     time_buf: Vec<f32>,
     pub listening: bool,
     pub sample_rate: f32,
+
+    // Separate Song Audio Pipeline (dual-stream play-along with electric guitar input)
+    song_audio_el: Option<HtmlAudioElement>,
+    song_object_url: Option<String>,
+    song_el_source: Option<MediaElementAudioSourceNode>,
+    song_tab_stream: Option<MediaStream>,
+    song_tab_source: Option<MediaStreamAudioSourceNode>,
+    song_analyser: Option<AnalyserNode>,
+    song_time_buf: Vec<f32>,
+    pub song_tab_active: bool,
 }
 
 impl Default for AudioManager {
@@ -54,6 +65,14 @@ impl AudioManager {
             time_buf: vec![0.0; FFT_SIZE],
             listening: false,
             sample_rate: 48_000.0,
+            song_audio_el: None,
+            song_object_url: None,
+            song_el_source: None,
+            song_tab_stream: None,
+            song_tab_source: None,
+            song_analyser: None,
+            song_time_buf: vec![0.0; FFT_SIZE],
+            song_tab_active: false,
         }
     }
 
@@ -109,6 +128,12 @@ impl AudioManager {
         let analyser = self.analyser.as_ref()?;
         analyser.get_float_time_domain_data(&mut self.time_buf);
         Some(&self.time_buf)
+    }
+
+    pub fn read_song_time_domain(&mut self) -> Option<&[f32]> {
+        let analyser = self.song_analyser.as_ref()?;
+        analyser.get_float_time_domain_data(&mut self.song_time_buf);
+        Some(&self.song_time_buf)
     }
 
     pub fn apply_routing(
@@ -248,6 +273,232 @@ impl AudioManager {
         self.apply_routing(channel_mode, gain_db, di_monitor);
         Ok(self.sample_rate)
     }
+
+    // -------------------------------------------------------------------------
+    // Song AI Audio Pipeline (Files, Demo Backing Track WAV, Tab Audio Capture)
+    // -------------------------------------------------------------------------
+
+    fn ensure_song_analyser(&mut self) -> Result<AnalyserNode, String> {
+        if let Some(ref a) = self.song_analyser {
+            return Ok(a.clone());
+        }
+        let ctx = self.ensure_context()?.clone();
+        let analyser = ctx
+            .create_analyser()
+            .map_err(|e| format!("create song analyser failed: {:?}", e))?;
+        analyser.set_fft_size(FFT_SIZE as u32);
+        analyser.set_smoothing_time_constant(0.0);
+        self.song_analyser = Some(analyser.clone());
+        Ok(analyser)
+    }
+
+    pub fn stop_song_tab_capture(&mut self) {
+        if let Some(ref src) = self.song_tab_source {
+            let _ = src.disconnect();
+        }
+        if let Some(stream) = self.song_tab_stream.take() {
+            let tracks = stream.get_tracks();
+            for i in 0..tracks.length() {
+                if let Ok(track) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
+                    track.stop();
+                }
+            }
+        }
+        self.song_tab_source = None;
+        self.song_tab_active = false;
+    }
+
+    pub fn attach_song_tab_stream(&mut self, stream: MediaStream) -> Result<f32, String> {
+        self.stop_song_tab_capture();
+        self.pause_song_file();
+
+        // Stop any video tracks immediately — we only need tab audio
+        let vtracks = stream.get_video_tracks();
+        for i in 0..vtracks.length() {
+            if let Ok(vt) = vtracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
+                vt.stop();
+            }
+        }
+        if stream.get_audio_tracks().length() == 0 {
+            return Err(
+                "No audio track shared. Re-try and check 'Share tab audio' in the browser dialog."
+                    .into(),
+            );
+        }
+
+        let ctx = self.ensure_context()?.clone();
+        let analyser = self.ensure_song_analyser()?;
+        let src = ctx
+            .create_media_stream_source(&stream)
+            .map_err(|e| format!("Tab audio source failed: {:?}", e))?;
+        src.connect_with_audio_node(&analyser)
+            .map_err(|e| format!("Connect tab audio failed: {:?}", e))?;
+
+        self.song_tab_stream = Some(stream);
+        self.song_tab_source = Some(src);
+        self.song_tab_active = true;
+        Ok(ctx.sample_rate())
+    }
+
+    pub fn load_song_blob(&mut self, blob: &Blob) -> Result<(), String> {
+        self.stop_song_tab_capture();
+        let url = Url::create_object_url_with_blob(blob)
+            .map_err(|e| format!("createObjectURL failed: {:?}", e))?;
+
+        if let Some(old) = self.song_object_url.replace(url.clone()) {
+            let _ = Url::revoke_object_url(&old);
+        }
+
+        let el = if let Some(ref existing) = self.song_audio_el {
+            existing.clone()
+        } else {
+            let audio_el = HtmlAudioElement::new()
+                .map_err(|e| format!("HtmlAudioElement failed: {:?}", e))?;
+            audio_el.set_cross_origin(Some("anonymous"));
+            // Preserve concert pitch when practicing at 50%-125% speed
+            let _ = Reflect::set(&audio_el, &"preservesPitch".into(), &JsValue::TRUE);
+            let ctx = self.ensure_context()?.clone();
+            let analyser = self.ensure_song_analyser()?;
+            let src = ctx
+                .create_media_element_source(&audio_el)
+                .map_err(|e| format!("MediaElementAudioSourceNode failed: {:?}", e))?;
+            let _ = src.connect_with_audio_node(&analyser);
+            let _ = analyser.connect_with_audio_node(&ctx.destination());
+            self.song_el_source = Some(src);
+            self.song_audio_el = Some(audio_el.clone());
+            audio_el
+        };
+
+        el.set_src(&url);
+        el.load();
+        Ok(())
+    }
+
+    pub fn load_song_wav_bytes(&mut self, wav_bytes: &[u8]) -> Result<(), String> {
+        let arr = Uint8Array::from(wav_bytes);
+        let parts = Array::new();
+        parts.push(&arr.buffer());
+        let bag = BlobPropertyBag::new();
+        bag.set_type("audio/wav");
+        let blob = Blob::new_with_buffer_source_sequence_and_options(&parts, &bag)
+            .map_err(|e| format!("WAV Blob creation failed: {:?}", e))?;
+        self.load_song_blob(&blob)
+    }
+
+    pub fn play_song_file(&mut self) -> Result<(), String> {
+        let _ = self.ensure_context();
+        if let Some(ref el) = self.song_audio_el {
+            let _ = el.play();
+        }
+        Ok(())
+    }
+
+    pub fn pause_song_file(&self) {
+        if let Some(ref el) = self.song_audio_el {
+            let _ = el.pause();
+        }
+    }
+
+    pub fn song_is_playing(&self) -> bool {
+        self.song_audio_el
+            .as_ref()
+            .is_some_and(|el| !el.paused() && !el.ended())
+    }
+
+    pub fn song_current_time(&self) -> f32 {
+        self.song_audio_el
+            .as_ref()
+            .map(|el| el.current_time() as f32)
+            .unwrap_or(0.0)
+    }
+
+    pub fn song_duration(&self) -> f32 {
+        self.song_audio_el
+            .as_ref()
+            .map(|el| {
+                let d = el.duration();
+                if d.is_finite() && d > 0.0 {
+                    d as f32
+                } else {
+                    0.0
+                }
+            })
+            .unwrap_or(0.0)
+    }
+
+    pub fn seek_song(&self, time_sec: f32) {
+        if let Some(ref el) = self.song_audio_el {
+            el.set_current_time(time_sec.max(0.0) as f64);
+        }
+    }
+
+    pub fn set_song_speed(&self, speed: f32) {
+        if let Some(ref el) = self.song_audio_el {
+            el.set_playback_rate((speed as f64).clamp(0.5, 1.5));
+        }
+    }
+}
+
+/// Decodes any browser-supported audio File (MP3/WAV/OGG/FLAC/M4A) into mono f32 PCM.
+pub async fn decode_audio_file_mono(file: &File) -> Result<(Vec<f32>, f32), String> {
+    let ab_val = JsFuture::from(file.array_buffer())
+        .await
+        .map_err(|e| format!("Failed reading file bytes: {:?}", e))?;
+    let ab: ArrayBuffer = ab_val
+        .dyn_into()
+        .map_err(|_| "File arrayBuffer conversion failed.".to_string())?;
+    let ctx = AudioContext::new().map_err(|e| format!("AudioContext failed: {:?}", e))?;
+    let decode_promise = ctx
+        .decode_audio_data(&ab)
+        .map_err(|e| format!("decodeAudioData rejected: {:?}", e))?;
+    let decoded_val = JsFuture::from(decode_promise)
+        .await
+        .map_err(|e| format!("Unsupported or corrupt audio file: {:?}", e))?;
+    let buf: AudioBuffer = decoded_val
+        .dyn_into()
+        .map_err(|_| "Decoded object was not an AudioBuffer.".to_string())?;
+
+    let sr = buf.sample_rate();
+    let channels = buf.number_of_channels();
+    let len = buf.length() as usize;
+    let mut mono = vec![0.0_f32; len];
+    if channels > 0 {
+        let mut ch_buf = vec![0.0_f32; len];
+        for c in 0..channels {
+            if buf.copy_from_channel(&mut ch_buf, c as i32).is_ok() {
+                for (dst, &s) in mono.iter_mut().zip(ch_buf.iter()) {
+                    *dst += s;
+                }
+            }
+        }
+        let scale = 1.0 / channels as f32;
+        for v in &mut mono {
+            *v *= scale;
+        }
+    }
+    let _ = ctx.close();
+    Ok((mono, sr))
+}
+
+/// Prompts the browser screen/tab picker to capture live audio from YouTube, Spotify, etc.
+pub async fn request_tab_audio_stream() -> Result<MediaStream, String> {
+    let nav = window()
+        .ok_or_else(|| "No window object".to_string())?
+        .navigator();
+    let md = nav
+        .media_devices()
+        .map_err(|_| "MediaDevices API unavailable (requires HTTPS or localhost).".to_string())?;
+    let opts = DisplayMediaStreamConstraints::new();
+    opts.set_video(&JsValue::TRUE);
+    opts.set_audio(&JsValue::TRUE);
+    let promise = md
+        .get_display_media_with_constraints(&opts)
+        .map_err(|e| format!("Tab audio capture rejected: {:?}", e))?;
+    let val = JsFuture::from(promise)
+        .await
+        .map_err(|e| format!("Tab audio capture cancelled or unsupported: {:?}", e))?;
+    val.dyn_into::<MediaStream>()
+        .map_err(|_| "Returned value was not a MediaStream.".to_string())
 }
 
 /// Requests raw electric guitar / instrument audio input (echo/noise/AGC disabled).
