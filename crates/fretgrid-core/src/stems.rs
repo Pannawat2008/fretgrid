@@ -98,6 +98,7 @@ impl StemBackendPreset {
 #[serde(default)]
 pub struct StemConfig {
     pub enabled: bool,
+    pub analyze_from_guitar_stem: bool,
     pub backend: StemBackendPreset,
     pub replicate_version: String,
     pub custom_endpoint_url: String,
@@ -109,6 +110,7 @@ impl Default for StemConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            analyze_from_guitar_stem: true,
             backend: StemBackendPreset::ReplicateHtdemucs6s,
             replicate_version: DEFAULT_REPLICATE_DEMUCS_VERSION.into(),
             custom_endpoint_url: DEFAULT_CUSTOM_DEMUCS_URL.into(),
@@ -254,6 +256,33 @@ impl StemBuffers {
     pub fn extract_guitar_slice(&self, start_sec: f32, end_sec: f32) -> Vec<f32> {
         extract_pcm_slice(&self.guitar, self.sample_rate, start_sec, end_sec)
     }
+
+    pub fn chord_analysis_source_tag(&self) -> &'static str {
+        if self.source_tag.contains("NEURAL") || self.source_tag.contains("DEMUCS") {
+            "NEURAL GUITAR STEM + VITERBI"
+        } else {
+            "GUITAR STEM + VITERBI"
+        }
+    }
+}
+
+/// Selects the separated guitar stem when stems and guitar-stem analysis are enabled
+/// and non-empty guitar PCM exists; otherwise falls back to the full mono mix.
+pub fn select_analysis_pcm<'a>(
+    full_mono: &'a [f32],
+    full_sr: f32,
+    stems: Option<&'a StemBuffers>,
+    stems_enabled: bool,
+    analyze_from_guitar_stem: bool,
+) -> (&'a [f32], f32, Option<&'static str>) {
+    if stems_enabled && analyze_from_guitar_stem {
+        if let Some(s) = stems {
+            if !s.guitar.is_empty() {
+                return (&s.guitar, s.sample_rate, Some(s.chord_analysis_source_tag()));
+            }
+        }
+    }
+    (full_mono, full_sr, None)
 }
 
 /// Extracts a slice `[start_sec..end_sec]` from mono PCM with 15 ms raised-cosine edge fades.
@@ -868,5 +897,61 @@ mod tests {
         assert_eq!(StemPreset::FullMix.cycle_quick(), StemPreset::GuitarSolo);
         assert_eq!(StemPreset::GuitarSolo.cycle_quick(), StemPreset::MinusGuitar);
         assert_eq!(StemPreset::MinusGuitar.cycle_quick(), StemPreset::FullMix);
+    }
+
+    #[test]
+    fn stem_config_defaults_and_select_analysis_pcm() {
+        assert!(StemConfig::default().analyze_from_guitar_stem);
+        let parsed: StemConfig = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert!(parsed.analyze_from_guitar_stem);
+
+        let full_mono = vec![0.1_f32; 8];
+        let full_sr = 48_000.0;
+        let local_stems = StemBuffers {
+            sample_rate: 22_050.0,
+            guitar: vec![0.5_f32; 4],
+            bass: Vec::new(),
+            drums: Vec::new(),
+            vocals_other: Vec::new(),
+            source_tag: "LOCAL DSP 4-STEM".into(),
+            duration_sec: 1.0,
+        };
+        let (pcm, sr, tag) =
+            select_analysis_pcm(&full_mono, full_sr, Some(&local_stems), true, true);
+        assert_eq!(pcm, local_stems.guitar.as_slice());
+        assert_eq!(sr, 22_050.0);
+        assert_eq!(tag, Some("GUITAR STEM + VITERBI"));
+
+        let mut neural_stems = local_stems.clone();
+        neural_stems.source_tag = "NEURAL HTDEMUCS_6S".into();
+        let (_, _, tag) =
+            select_analysis_pcm(&full_mono, full_sr, Some(&neural_stems), true, true);
+        assert_eq!(tag, Some("NEURAL GUITAR STEM + VITERBI"));
+
+        let mut custom_stems = local_stems.clone();
+        custom_stems.source_tag = "CUSTOM DEMUCS API".into();
+        let (_, _, tag) =
+            select_analysis_pcm(&full_mono, full_sr, Some(&custom_stems), true, true);
+        assert_eq!(tag, Some("NEURAL GUITAR STEM + VITERBI"));
+
+        // Fallbacks to full mix
+        for (stems_opt, enabled, guitar_mode) in [
+            (Some(&local_stems), false, true),
+            (Some(&local_stems), true, false),
+            (None, true, true),
+        ] {
+            let (p, s, t) =
+                select_analysis_pcm(&full_mono, full_sr, stems_opt, enabled, guitar_mode);
+            assert_eq!(p, full_mono.as_slice());
+            assert_eq!(s, full_sr);
+            assert_eq!(t, None);
+        }
+
+        let mut empty_guitar = local_stems;
+        empty_guitar.guitar.clear();
+        let (p, s, t) = select_analysis_pcm(&full_mono, full_sr, Some(&empty_guitar), true, true);
+        assert_eq!(p, full_mono.as_slice());
+        assert_eq!(s, full_sr);
+        assert_eq!(t, None);
     }
 }

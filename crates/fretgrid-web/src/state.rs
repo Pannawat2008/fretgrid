@@ -5,11 +5,12 @@ use fretgrid_core::song_ai::encode_wav_16k_bytes;
 use fretgrid_core::tabs::builtin_exercises;
 use fretgrid_core::{
     analyze_song_pcm, encode_wav_16k_base64, encode_wav_pcm16_bytes, extract_pcm_slice,
-    generate_demo_song_stereo, separate_stems_dsp, AiConfig, AppSettings, AudioTelemetry,
-    CagedShape, ChordAuditionMode, ChordQuality, DemoStreamer, DspConfig, DspEngine, EarDrillKind,
-    EarDrillState, FeedbackKind, LiveSongAnalyzer, PitchClass, PracticeDrillKind, PracticeTarget,
-    PracticeTrainer, ScaleKind, SongAnalysis, StemBuffers, StemConfig, StemMixState, StemPreset,
-    TabExercise, TabPlaybackMode, TabPlayerState, TriadQuality, TriadSet, UserProgress,
+    generate_demo_song_stereo, select_analysis_pcm, separate_stems_dsp, AiConfig, AppSettings,
+    AudioTelemetry, CagedShape, ChordAuditionMode, ChordQuality, DemoStreamer, DspConfig,
+    DspEngine, EarDrillKind, EarDrillState, FeedbackKind, LiveSongAnalyzer, PitchClass,
+    PracticeDrillKind, PracticeTarget, PracticeTrainer, ScaleKind, SongAnalysis, StemBuffers,
+    StemConfig, StemMixState, StemPreset, TabExercise, TabPlaybackMode, TabPlayerState,
+    TriadQuality, TriadSet, UserProgress,
 };
 use leptos::prelude::*;
 
@@ -783,10 +784,15 @@ impl AppState {
     }
 
     pub fn toggle_stems_enabled(&self) {
-        let next_enabled = !self.settings.get_untracked().stems.enabled;
+        let cur_s = self.settings.get_untracked();
+        let next_enabled = !cur_s.stems.enabled;
+        let analyze_guitar = cur_s.stems.analyze_from_guitar_stem;
+        let tuning = cur_s.tuning.tuning();
+        let a4_hz = cur_s.a4_hz;
         self.update_settings(|s| s.stems.enabled = next_enabled);
-        let snap = RUNTIME.with(|rt| {
+        let (snap, reanalyzed) = RUNTIME.with(|rt| {
             let mut r = rt.borrow_mut();
+            let mut did_reanalyze = false;
             if next_enabled {
                 if r.song_source_mode == SongSourceMode::File {
                     if r.song_stems.is_none() && !r.song_pcm_left.is_empty() {
@@ -794,6 +800,40 @@ impl AppState {
                             separate_stems_dsp(&r.song_pcm_left, &r.song_pcm_right, r.song_pcm_sr);
                         let _ = r.audio.load_stem_buffers(&stems);
                         r.song_stems = Some(stems);
+                    }
+                    if analyze_guitar {
+                        let should_reanalyze = r.song_analysis.as_ref().is_some_and(|a| {
+                            !a.source_tag.contains("AI") && !a.source_tag.contains("STEM")
+                        });
+                        if should_reanalyze {
+                            if let Some(ref stems) = r.song_stems {
+                                if !stems.guitar.is_empty() {
+                                    let title = r
+                                        .song_analysis
+                                        .as_ref()
+                                        .map(|a| a.title.clone())
+                                        .unwrap_or_else(|| "Song".into());
+                                    let mut analysis = analyze_song_pcm(
+                                        &title,
+                                        &stems.guitar,
+                                        stems.sample_rate,
+                                        a4_hz,
+                                        &tuning,
+                                        r.song_capo,
+                                    );
+                                    analysis.source_tag = stems.chord_analysis_source_tag().into();
+                                    let count = analysis.segments.len();
+                                    if r.looped_seg_idx.is_some_and(|i| i >= count) {
+                                        r.looped_seg_idx = None;
+                                        r.loop_chord_on = false;
+                                        r.song_loop_a = None;
+                                        r.song_loop_b = None;
+                                    }
+                                    r.song_analysis = Some(analysis);
+                                    did_reanalyze = true;
+                                }
+                            }
+                        }
                     }
                     apply_stem_playback_change(&mut r, true, true);
                 } else if r.song_source_mode == SongSourceMode::TabAudio {
@@ -823,13 +863,17 @@ impl AppState {
                     }
                 }
             }
-            r.song_snapshot()
+            (r.song_snapshot(), did_reanalyze)
         });
         self.song_snap.set(snap);
         self.stem_status.set(Some((
             true,
             if next_enabled {
-                "Stem separator ON (local DSP active).".into()
+                if reanalyzed {
+                    "Stem separator ON (chords updated from isolated guitar stem).".into()
+                } else {
+                    "Stem separator ON (local DSP active).".into()
+                }
             } else {
                 "Stem separator OFF (original mix bypassed at 0ms).".into()
             },
@@ -1141,10 +1185,16 @@ impl AppState {
                 &tuning,
                 r.song_capo,
             );
-            analysis.source_tag = "GUITAR STEM + VITERBI".into();
+            analysis.source_tag = stems.chord_analysis_source_tag().into();
             let count = analysis.segments.len();
             let key_lbl = analysis.key_label.clone();
             let bpm = analysis.bpm;
+            if r.looped_seg_idx.is_some_and(|i| i >= count) {
+                r.looped_seg_idx = None;
+                r.loop_chord_on = false;
+                r.song_loop_a = None;
+                r.song_loop_b = None;
+            }
             r.song_analysis = Some(analysis);
             Ok((r.song_snapshot(), count, key_lbl, bpm))
         });
@@ -1160,6 +1210,77 @@ impl AppState {
                 )));
             }
             Err(e) => self.stem_status.set(Some((false, e))),
+        }
+    }
+
+    pub fn toggle_analyze_from_guitar_stem(&self) {
+        let next = !self.settings.get_untracked().stems.analyze_from_guitar_stem;
+        self.update_settings(|s| s.stems.analyze_from_guitar_stem = next);
+        let s = self.settings.get_untracked();
+        let tuning = s.tuning.tuning();
+        let stems_enabled = s.stems.enabled;
+        let updated = RUNTIME.with(|rt| {
+            let mut r = rt.borrow_mut();
+            if r.song_source_mode != SongSourceMode::File || r.song_pcm_mono.is_empty() {
+                return None;
+            }
+            if stems_enabled && next && r.song_stems.is_none() && !r.song_pcm_left.is_empty() {
+                let stems = separate_stems_dsp(&r.song_pcm_left, &r.song_pcm_right, r.song_pcm_sr);
+                let _ = r.audio.load_stem_buffers(&stems);
+                r.song_stems = Some(stems);
+            }
+            let title = r
+                .song_analysis
+                .as_ref()
+                .map(|a| a.title.clone())
+                .unwrap_or_else(|| "Song".into());
+            let analysis = analyze_loaded_song(
+                &title,
+                &r.song_pcm_mono,
+                r.song_pcm_sr,
+                r.song_stems.as_ref(),
+                stems_enabled,
+                next,
+                s.a4_hz,
+                &tuning,
+                r.song_capo,
+            );
+            let used_stem = analysis.source_tag.contains("STEM");
+            let count = analysis.segments.len();
+            let key_lbl = analysis.key_label.clone();
+            let bpm = analysis.bpm;
+            if r.looped_seg_idx.is_some_and(|i| i >= count) {
+                r.looped_seg_idx = None;
+                r.loop_chord_on = false;
+                r.song_loop_a = None;
+                r.song_loop_b = None;
+            }
+            r.song_analysis = Some(analysis);
+            Some((r.song_snapshot(), used_stem, count, key_lbl, bpm))
+        });
+        if let Some((snap, used_stem, count, key_lbl, bpm)) = updated {
+            self.song_snap.set(snap);
+            let src_desc = if used_stem {
+                "isolated guitar stem"
+            } else {
+                "full mix"
+            };
+            self.stem_status.set(Some((
+                true,
+                format!(
+                    "Chord analysis source: {} ({} chords · {} · {} BPM).",
+                    src_desc, count, key_lbl, bpm
+                ),
+            )));
+        } else {
+            self.stem_status.set(Some((
+                true,
+                if next {
+                    "Chord analysis will use isolated guitar stem on next load.".into()
+                } else {
+                    "Chord analysis will use full mix on next load.".into()
+                },
+            )));
         }
     }
 
@@ -1225,21 +1346,70 @@ impl AppState {
                 Ok(stems) => {
                     let tag = stems.source_tag.clone();
                     let dur = stems.duration_sec;
-                    let stems_on = state.settings.get_untracked().stems.enabled;
-                    let snap = RUNTIME.with(|rt| {
+                    let cur_s = state.settings.get_untracked();
+                    let stems_on = cur_s.stems.enabled;
+                    let auto_reanalyze = stems_on && cur_s.stems.analyze_from_guitar_stem;
+                    let cur_tuning = cur_s.tuning.tuning();
+                    let (snap, reanalyzed_info) = RUNTIME.with(|rt| {
                         let mut r = rt.borrow_mut();
                         let _ = r.audio.load_stem_buffers(&stems);
+                        let info = if auto_reanalyze && !stems.guitar.is_empty() {
+                            let title = r
+                                .song_analysis
+                                .as_ref()
+                                .map(|a| a.title.clone())
+                                .unwrap_or_else(|| "Song".into());
+                            let mut analysis = analyze_song_pcm(
+                                &title,
+                                &stems.guitar,
+                                stems.sample_rate,
+                                cur_s.a4_hz,
+                                &cur_tuning,
+                                r.song_capo,
+                            );
+                            analysis.source_tag = stems.chord_analysis_source_tag().into();
+                            let count = analysis.segments.len();
+                            let key_lbl = analysis.key_label.clone();
+                            let bpm = analysis.bpm;
+                            if r.looped_seg_idx.is_some_and(|i| i >= count) {
+                                r.looped_seg_idx = None;
+                                r.loop_chord_on = false;
+                                r.song_loop_a = None;
+                                r.song_loop_b = None;
+                            }
+                            r.song_analysis = Some(analysis);
+                            Some((count, key_lbl, bpm))
+                        } else {
+                            None
+                        };
                         r.song_stems = Some(stems);
                         if stems_on {
                             apply_stem_playback_change(&mut r, true, true);
                         }
-                        r.song_snapshot()
+                        (r.song_snapshot(), info)
                     });
                     state.song_snap.set(snap);
-                    state.stem_status.set(Some((
-                        true,
-                        format!("Loaded {} ({:.1}s). Try GUITAR SOLO or ↻ RE-ANALYZE!", tag, dur),
-                    )));
+                    if let Some((count, key_lbl, bpm)) = reanalyzed_info {
+                        state.stem_status.set(Some((
+                            true,
+                            format!(
+                                "Loaded {} ({:.1}s) & auto-reanalyzed {} chords from neural guitar stem!",
+                                tag, dur, count
+                            ),
+                        )));
+                        state.ai_status.set(Some((
+                            true,
+                            format!(
+                                "Auto-reanalyzed from neural guitar stem: {} chords · {} · {} BPM.",
+                                count, key_lbl, bpm
+                            ),
+                        )));
+                    } else {
+                        state.stem_status.set(Some((
+                            true,
+                            format!("Loaded {} ({:.1}s). Try GUITAR SOLO or ↻ RE-ANALYZE GUITAR!", tag, dur),
+                        )));
+                    }
                 }
                 Err(err) => state.stem_status.set(Some((false, err))),
             }
@@ -1252,6 +1422,7 @@ impl AppState {
         let s = self.settings.get_untracked();
         let tuning = s.tuning.tuning();
         let stems_enabled = s.stems.enabled;
+        let analyze_guitar = s.stems.analyze_from_guitar_stem;
         state.ai_busy.set(true);
         state
             .ai_status
@@ -1264,15 +1435,26 @@ impl AppState {
                         .zip(right.iter())
                         .map(|(&l, &r)| (l + r) * 0.5)
                         .collect();
-                    let analysis = analyze_song_pcm(&name, &mono, sr, s.a4_hz, &tuning, 0);
-                    let seg_count = analysis.segments.len();
-                    let bpm = analysis.bpm;
-                    let key_lbl = analysis.key_label.clone();
                     let stems_opt = if stems_enabled {
                         Some(separate_stems_dsp(&left, &right, sr))
                     } else {
                         None
                     };
+                    let analysis = analyze_loaded_song(
+                        &name,
+                        &mono,
+                        sr,
+                        stems_opt.as_ref(),
+                        stems_enabled,
+                        analyze_guitar,
+                        s.a4_hz,
+                        &tuning,
+                        0,
+                    );
+                    let used_stem = analysis.source_tag.contains("STEM");
+                    let seg_count = analysis.segments.len();
+                    let bpm = analysis.bpm;
+                    let key_lbl = analysis.key_label.clone();
                     let snap = RUNTIME.with(|rt| {
                         let mut r = rt.borrow_mut();
                         r.song_pcm_mono = mono;
@@ -1308,8 +1490,13 @@ impl AppState {
                     state.ai_status.set(Some((
                         true,
                         format!(
-                            "Analyzed '{}': {} chords · {} · {} BPM{}.",
+                            "Analyzed '{}' {}: {} chords · {} · {} BPM{}.",
                             name,
+                            if used_stem {
+                                "from isolated guitar stem"
+                            } else {
+                                "(full mix)"
+                            },
                             seg_count,
                             key_lbl,
                             bpm,
@@ -1329,6 +1516,7 @@ impl AppState {
         let s = self.settings.get_untracked();
         let tuning = s.tuning.tuning();
         let stems_enabled = s.stems.enabled;
+        let analyze_guitar = s.stems.analyze_from_guitar_stem;
         let sr = 48_000.0;
         let (left, right) = generate_demo_song_stereo(sr, s.a4_hz);
         let mono: Vec<f32> = left
@@ -1336,20 +1524,24 @@ impl AppState {
             .zip(right.iter())
             .map(|(&l, &r)| (l + r) * 0.5)
             .collect();
-        let analysis = analyze_song_pcm(
-            "Demo Backing Track (Em–G–D–C)",
-            &mono,
-            sr,
-            s.a4_hz,
-            &tuning,
-            0,
-        );
         let orig_wav = encode_wav_pcm16_bytes(&mono, sr as u32);
         let stems_opt = if stems_enabled {
             Some(separate_stems_dsp(&left, &right, sr))
         } else {
             None
         };
+        let analysis = analyze_loaded_song(
+            "Demo Backing Track (Em–G–D–C)",
+            &mono,
+            sr,
+            stems_opt.as_ref(),
+            stems_enabled,
+            analyze_guitar,
+            s.a4_hz,
+            &tuning,
+            0,
+        );
+        let used_stem = analysis.source_tag.contains("STEM");
         let (snap, err_opt) = RUNTIME.with(|rt| {
             let mut r = rt.borrow_mut();
             r.song_pcm_mono = mono;
@@ -1409,10 +1601,16 @@ impl AppState {
         } else {
             self.ai_status.set(Some((
                 true,
-                if stems_enabled {
-                    "Loaded stereo backing track (Em–G–D–C) · 4 local DSP stems auto-separated!".into()
-                } else {
-                    "Loaded & analyzed built-in drums+bass+guitar backing track via local HPSS + Viterbi.".into()
+                match (stems_enabled, used_stem) {
+                    (true, true) => {
+                        "Loaded stereo backing track (Em–G–D–C) · 4 stems separated & analyzed from isolated guitar stem!".into()
+                    }
+                    (true, false) => {
+                        "Loaded stereo backing track (Em–G–D–C) · 4 local DSP stems ready (analyzed full mix).".into()
+                    }
+                    (false, _) => {
+                        "Loaded & analyzed built-in drums+bass+guitar backing track (full mix) via local HPSS + Viterbi.".into()
+                    }
                 },
             )));
         }
@@ -1542,30 +1740,44 @@ impl AppState {
                 }
                 _ => r.song_analysis.clone(),
             }?;
-            let wav_b64 = if cfg.analysis_mode == fretgrid_core::AiAnalysisMode::AudioPlusChroma {
-                match r.song_source_mode {
-                    SongSourceMode::TabAudio | SongSourceMode::RoomMic => {
-                        let buf = r.live_song.recent_pcm_16k();
-                        if buf.len() > 4000 {
-                            Some(encode_wav_16k_base64(&buf, 16_000.0, 12.0))
-                        } else {
-                            None
+            let (wav_b64, audio_from_guitar_stem) =
+                if cfg.analysis_mode == fretgrid_core::AiAnalysisMode::AudioPlusChroma {
+                    match r.song_source_mode {
+                        SongSourceMode::TabAudio | SongSourceMode::RoomMic => {
+                            let buf = r.live_song.recent_pcm_16k();
+                            if buf.len() > 4000 {
+                                (Some(encode_wav_16k_base64(&buf, 16_000.0, 12.0)), false)
+                            } else {
+                                (None, false)
+                            }
+                        }
+                        _ => {
+                            let use_guitar_audio = s.stems.analyze_from_guitar_stem
+                                || draft.source_tag.contains("STEM");
+                            let (pcm, sr, tag_override) = select_analysis_pcm(
+                                &r.song_pcm_mono,
+                                r.song_pcm_sr,
+                                r.song_stems.as_ref(),
+                                s.stems.enabled,
+                                use_guitar_audio,
+                            );
+                            if !pcm.is_empty() {
+                                (
+                                    Some(encode_wav_16k_base64(pcm, sr, 16.0)),
+                                    tag_override.is_some(),
+                                )
+                            } else {
+                                (None, false)
+                            }
                         }
                     }
-                    _ if !r.song_pcm_mono.is_empty() => Some(encode_wav_16k_base64(
-                        &r.song_pcm_mono,
-                        r.song_pcm_sr,
-                        16.0,
-                    )),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            Some((draft, wav_b64, r.song_capo))
+                } else {
+                    (None, false)
+                };
+            Some((draft, wav_b64, audio_from_guitar_stem, r.song_capo))
         });
 
-        let Some((draft, wav_b64, capo)) = prep else {
+        let Some((draft, wav_b64, audio_from_guitar_stem, capo)) = prep else {
             state.ai_status.set(Some((
                 false,
                 "Load a song, start Tab Audio/Mic, or click ▸ DEMO BACKING TRACK first.".into(),
@@ -1573,8 +1785,21 @@ impl AppState {
             return;
         };
 
+        let clip_desc = match (wav_b64.is_some(), audio_from_guitar_stem) {
+            (true, true) => "isolated guitar-stem 16kHz WAV + draft",
+            (true, false) => "full-mix 16kHz WAV + draft",
+            (false, _) => "chord draft",
+        };
         state.ai_busy.set(true);
-        state.ai_status.set(Some((true, format!("Sending chord analysis to {} ({})...", cfg.provider.label(), cfg.effective_model()))));
+        state.ai_status.set(Some((
+            true,
+            format!(
+                "Sending {} to {} ({})...",
+                clip_desc,
+                cfg.provider.label(),
+                cfg.effective_model()
+            ),
+        )));
         state.ai_requests_count.update(|c| *c += 1);
 
         wasm_bindgen_futures::spawn_local(async move {
@@ -1611,6 +1836,32 @@ impl AppState {
             }
         });
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn analyze_loaded_song(
+    title: &str,
+    full_mono: &[f32],
+    full_sr: f32,
+    stems: Option<&StemBuffers>,
+    stems_enabled: bool,
+    analyze_from_guitar_stem: bool,
+    a4_hz: f32,
+    tuning: &fretgrid_core::Tuning,
+    capo: u8,
+) -> SongAnalysis {
+    let (pcm, sr, tag_override) = select_analysis_pcm(
+        full_mono,
+        full_sr,
+        stems,
+        stems_enabled,
+        analyze_from_guitar_stem,
+    );
+    let mut analysis = analyze_song_pcm(title, pcm, sr, a4_hz, tuning, capo);
+    if let Some(tag) = tag_override {
+        analysis.source_tag = tag.into();
+    }
+    analysis
 }
 
 fn apply_stem_playback_change(r: &mut RuntimeEngine, stems_enabled: bool, force_reload: bool) {

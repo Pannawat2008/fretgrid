@@ -27,9 +27,9 @@ pub use stats::{
     ModeStats, ThemeMode, UserProgress, VisualizerDeckMode,
 };
 pub use stems::{
-    encode_wav_pcm16_bytes, extract_pcm_slice, separate_stems_dsp, ChordAuditionMode,
-    NeuralStemUrls, ReplicatePrediction, StemBackendPreset, StemBuffers, StemConfig, StemMixState,
-    StemPreset, STEM_SAMPLE_RATE,
+    encode_wav_pcm16_bytes, extract_pcm_slice, select_analysis_pcm, separate_stems_dsp,
+    ChordAuditionMode, NeuralStemUrls, ReplicatePrediction, StemBackendPreset, StemBuffers,
+    StemConfig, StemMixState, StemPreset, STEM_SAMPLE_RATE,
 };
 pub use synth::{DemoStreamer, Synth};
 pub use tabs::{Difficulty, TabExercise, TabStep};

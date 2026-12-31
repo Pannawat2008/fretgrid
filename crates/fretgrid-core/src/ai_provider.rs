@@ -211,10 +211,20 @@ fn build_prompt(draft: &SongAnalysis, has_audio: bool) -> String {
         })
         .collect();
 
-    let mode_note = if has_audio {
-        "Analyze the attached 16kHz audio WAV clip together with this Rust DSP draft chord timeline. Correct any wrong chords, extensions (7, maj7, m7, sus2, sus4, dim, aug, 5), key, or BPM."
-    } else {
-        "Refine this Rust DSP full-mix chord draft. Smooth impossible passing blips, infer likely harmonic key/progression extensions (7, m7, maj7, sus4) only where musically strong, add song sections, and suggest strumming/capo tips."
+    let is_guitar_stem = draft.source_tag.contains("STEM");
+    let mode_note = match (has_audio, is_guitar_stem) {
+        (true, true) => {
+            "Analyze the attached 16kHz isolated guitar-stem WAV clip (vocals, bass, and drums separated out) together with this Rust DSP guitar-stem chord draft. Focus on guitar harmony, ignore any residual vocal bleed, and correct any wrong chords, extensions (7, maj7, m7, sus2, sus4, dim, aug, 5), key, or BPM."
+        }
+        (true, false) => {
+            "Analyze the attached 16kHz audio WAV clip together with this Rust DSP draft chord timeline. Focus on guitar harmony rather than vocal melody, and correct any wrong chords, extensions (7, maj7, m7, sus2, sus4, dim, aug, 5), key, or BPM."
+        }
+        (false, true) => {
+            "Refine this Rust DSP isolated guitar-stem chord draft. Smooth impossible passing blips, infer likely harmonic key/progression extensions (7, m7, maj7, sus4) only where musically strong, add song sections, and suggest strumming/capo tips."
+        }
+        (false, false) => {
+            "Refine this Rust DSP full-mix chord draft. Smooth impossible passing blips, infer likely harmonic key/progression extensions (7, m7, maj7, sus4) only where musically strong, add song sections, and suggest strumming/capo tips."
+        }
     };
 
     format!(
@@ -467,7 +477,11 @@ pub fn parse_ai_chord_response(
         segments,
         strumming_pattern,
         guitar_tips,
-        source_tag: "AI REFINED".into(),
+        source_tag: if base.source_tag.contains("STEM") {
+            "AI REFINED (GUITAR STEM)".into()
+        } else {
+            "AI REFINED".into()
+        },
     })
 }
 
@@ -552,5 +566,24 @@ mod tests {
         assert_eq!(refined.segments[0].label, "Em7");
         assert_eq!(refined.strumming_pattern.as_deref(), Some("D DU UDU"));
         assert_eq!(refined.source_tag, "AI REFINED");
+    }
+
+    #[test]
+    fn guitar_stem_draft_updates_ai_prompt_and_source_tag() {
+        let mut draft = sample_draft();
+        draft.source_tag = "GUITAR STEM + VITERBI".into();
+        let cfg = AiConfig {
+            provider: AiProviderPreset::CheaperInferenceOpenAi,
+            analysis_mode: AiAnalysisMode::AudioPlusChroma,
+            ..Default::default()
+        };
+        let body = build_analysis_payload(&cfg, &draft, Some("UklGRg=="));
+        assert!(body.contains("isolated guitar-stem WAV clip"));
+
+        let resp = r#"{"choices":[{"message":{"content":"{\"key\":\"E Minor\",\"bpm\":120,\"segments\":[{\"start_sec\":0.0,\"end_sec\":4.0,\"chord\":\"Em\"}]}"}}]}"#;
+        let text = extract_model_text(resp).unwrap();
+        let refined =
+            parse_ai_chord_response(&text, &draft, &TuningId::StandardE.tuning(), 0).unwrap();
+        assert_eq!(refined.source_tag, "AI REFINED (GUITAR STEM)");
     }
 }

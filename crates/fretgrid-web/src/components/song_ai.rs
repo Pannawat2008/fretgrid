@@ -83,7 +83,7 @@ pub fn SongAiPanel() -> impl IntoView {
                 // Source Picker & Drop Zone
                 <div class="panel-box">
                     <div class="panel-box-title">
-                        <span>"06 SONG AI — FULL-MIX CHORD ANALYZER"</span>
+                        <span>"06 SONG AI — GUITAR CHORD ANALYZER"</span>
                         {move || {
                             let snap = state.song_snap.get();
                             let src = snap
@@ -372,12 +372,23 @@ pub fn SongAiPanel() -> impl IntoView {
                                 <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; border-top:1px solid var(--border-subtle); padding-top:8px;">
                                     <div class="stage-toolbar-group">
                                         <button
+                                            id="btn-analyze-source-toggle"
+                                            class=move || if state.settings.get().stems.analyze_from_guitar_stem { "btn btn-sm active" } else { "btn btn-sm" }
+                                            on:click=move |_| state.toggle_analyze_from_guitar_stem()
+                                        >
+                                            {move || if state.settings.get().stems.analyze_from_guitar_stem {
+                                                "ANALYZE: GUITAR STEM"
+                                            } else {
+                                                "ANALYZE: FULL MIX"
+                                            }}
+                                        </button>
+                                        <button
                                             id="btn-reanalyze-guitar-stem"
                                             class="btn btn-sm btn-accent2"
                                             disabled=move || !state.song_snap.get().stems_ready
                                             on:click=move |_| state.reanalyze_chords_from_guitar_stem()
                                         >
-                                            "↻ RE-ANALYZE FROM GUITAR STEM"
+                                            "↻ RE-ANALYZE GUITAR"
                                         </button>
                                         <button
                                             id="btn-toggle-4stem-mixer"
@@ -856,7 +867,14 @@ pub fn SongAiPanel() -> impl IntoView {
                         }).collect_view()}
                     </div>
                     <div class="muted-note" style="margin-top:4px;">
-                        "CHROMA → TEXT AI works with any LLM; AUDIO + CHROMA sends a 16kHz WAV clip to audio-capable models (e.g. gemini-2.5-flash)."
+                        {move || {
+                            let st = state.settings.get().stems;
+                            if st.enabled && st.analyze_from_guitar_stem {
+                                "CHROMA → TEXT AI works with any LLM; AUDIO + CHROMA sends a 16kHz isolated guitar-stem WAV clip (vocals/bass/drums separated) to audio-capable models."
+                            } else {
+                                "CHROMA → TEXT AI works with any LLM; AUDIO + CHROMA sends a 16kHz full-mix WAV clip to audio-capable models (e.g. gemini-2.5-flash)."
+                            }
+                        }}
                     </div>
                 </div>
 

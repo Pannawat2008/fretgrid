@@ -32,13 +32,14 @@ Live app: **https://pannawat2008.github.io/fretgrid/**
 2. Local Rust/WASM HPSS + Viterbi decoding and the **Guitar Stem Separator** (`Mid/Side` + 9-frame STFT HPSS + band masking with exact partition-of-unity reconstruction) work **100% free & offline** with zero API keys.
    - Toggle **STEMS: ON / OFF** to bypass at 0 ms DSP cost when not needed.
    - Switch presets instantly (`FULL MIX`, `GUITAR SOLO`, `MINUS GUITAR`, or press **`G`**), fine-tune **GUITAR / BACKING** levels, or expand **⊞ 4-STEM MIXER** for per-stem Mute/Solo/Volume and 1-click **`↓ EXPORT GUITAR.WAV` / `↓ EXPORT BACKING.WAV`** downloads.
-   - Click **↻ RE-ANALYZE FROM GUITAR STEM** to run chord detection strictly on the isolated guitar stem.
+   - Toggle **ANALYZE: GUITAR STEM / FULL MIX** (defaults to **GUITAR STEM** whenever stems are ON) so uploaded songs, the demo track, and Cloud Neural `htdemucs_6s` outputs automatically analyze chords strictly from the isolated guitar stem — or click **↻ RE-ANALYZE GUITAR** anytime to re-run detection from the active guitar stem.
    - Set **CHORD CLICK** to **ISOLATED GUITAR**, **SYNTH CHORD**, or **BOTH**, and toggle **⟳ LOOP CHORD** (**`R`**) to repeat any detected chord slice at 50%–125% pitch-preserved speed.
    - On live **CAPTURE TAB AUDIO** streams, a low-latency Web Audio `Mid/Side` + Biquad filter switches live between full mix, guitar focus, and vocal/guitar cut (enable **MONITOR FILTERED TAB** with headphones to hear the filtered stream).
 3. Optional **Cloud Neural 6-Stem Separation** (`✦ CLOUD NEURAL 6-STEM` drawer):
-   - Supports **Replicate `htdemucs_6s`** (true 6-stem guitar/bass/drums/vocals/piano/other separation) or a **Custom Demucs HTTP Endpoint** (self-hosted/local/Colab).
+   - Supports **Replicate `htdemucs_6s`** (true 6-stem guitar/bass/drums/vocals/piano/other separation) or a **Custom Demucs HTTP Endpoint** (self-hosted/local/Colab). When **ANALYZE: GUITAR STEM** is active, chords auto-reanalyze immediately from the returned neural guitar stem.
    - API keys are kept separate from settings in `sessionStorage` by default (opt-in `localStorage`).
 4. To refine chords, extensions (`7`, `maj7`, `m7`, `sus4`), sections, and strumming tips using **Bring-Your-Own-Key (BYOK)** AI:
+   - In **AUDIO + CHROMA** mode, when stems and guitar-stem analysis are active (or refining a guitar-stem draft), FRETGRID sends a 16 kHz WAV clip of the **isolated guitar stem** rather than the full mix.
    - Your API key is stored in `sessionStorage` by default (cleared when you close the tab) unless you opt into **LOCAL: ON**.
    - **OpenRouter** (`https://openrouter.ai/api/v1`) and **Google Gemini Direct** (`https://generativelanguage.googleapis.com/v1beta`) allow direct browser calls from GitHub Pages.
    - **CheaperInference** (`https://api.cheaperinference.com/v1` or `/gemini/v1beta`) and **Replicate** (`https://api.replicate.com/v1`): deploy the included allowlisted Cloudflare Worker ([workers/cors-proxy.js](workers/cors-proxy.js)) in ~1 minute (allowlists CheaperInference, OpenAI, OpenRouter, Gemini, Anthropic, and Replicate):
