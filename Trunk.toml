@@ -1,0 +1,18 @@
+[build]
+target = "crates/fretgrid-web/index.html"
+dist = "dist"
+public_url = "./"
+
+[watch]
+watch = [
+    "crates/fretgrid-core/src",
+    "crates/fretgrid-web/src",
+    "crates/fretgrid-web/style",
+    "crates/fretgrid-web/index.html",
+]
+ignore = ["dist", "target"]
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8765
+open = false

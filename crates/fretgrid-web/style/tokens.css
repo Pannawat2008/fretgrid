@@ -1,0 +1,182 @@
+/* FRETGRID — Zero-Fillet High-Contrast Quadrilateral Design System */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+:root {
+  --font-display: "Space Grotesk", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+
+  --border-w: 2px;
+  --hairline: 1px;
+  --top-h: 56px;
+}
+
+/* =========================================================
+   NIGHT MODE — INDUSTRIAL INSTRUMENT (DEFAULT)
+   ========================================================= */
+html[data-theme="night"] {
+  --bg-void: #050505;
+  --bg-panel: #0e0e12;
+  --bg-surface: #15151c;
+  --bg-elevated: #1d1d26;
+  --bg-hover: #262633;
+
+  --border-strong: #58586b;
+  --border-frame: #e8e8ee;
+  --border-subtle: #2e2e3b;
+
+  --ink-primary: #fafafa;
+  --ink-secondary: #d4d4de;
+  --ink-muted: #9898aa;
+  --ink-inverse: #050505;
+
+  --neck-bg: #0c0c10;
+  --neck-edge: #3d3d4f;
+  --fret-wire: #68687e;
+  --nut-fill: #fafafa;
+  --inlay-fill: #2c2c38;
+  --string-base: #b8b8c8;
+  --string-wound: #d0d0de;
+  --grid-line: #1e1e28;
+  --danger: #ff3b30;
+  --danger-ink: #050505;
+  --ok: #38e54d;
+
+  --accent-1: #c8ff00;
+  --accent-1-ink: #050505;
+  --accent-1-dim: rgba(200, 255, 0, 0.16);
+  --accent-2: #00e5ff;
+  --accent-2-ink: #050505;
+  --accent-2-dim: rgba(0, 229, 255, 0.18);
+  --warn: #ffb000;
+}
+
+html[data-theme="night"][data-accent="oscilloscope"] {
+  --bg-void: #030304;
+  --bg-panel: #0b0c10;
+  --bg-surface: #12141b;
+  --bg-elevated: #1a1d27;
+  --neck-bg: #08090d;
+  --accent-1: #ffb000;
+  --accent-1-ink: #050505;
+  --accent-1-dim: rgba(255, 176, 0, 0.18);
+  --accent-2: #00f0ff;
+  --accent-2-ink: #050505;
+  --accent-2-dim: rgba(0, 240, 255, 0.18);
+}
+
+html[data-theme="night"][data-accent="crimson"] {
+  --bg-void: #040405;
+  --bg-panel: #0f0f13;
+  --bg-surface: #17171d;
+  --bg-elevated: #21212a;
+  --neck-bg: #0b0b0f;
+  --accent-1: #ff1e3c;
+  --accent-1-ink: #ffffff;
+  --accent-1-dim: rgba(255, 30, 60, 0.22);
+  --accent-2: #e0e0e8;
+  --accent-2-ink: #050505;
+  --accent-2-dim: rgba(224, 224, 232, 0.16);
+}
+
+/* =========================================================
+   DAY MODE — INDUSTRIAL INSTRUMENT
+   ========================================================= */
+html[data-theme="day"] {
+  --bg-void: #ffffff;
+  --bg-panel: #f4f4f7;
+  --bg-surface: #ebebef;
+  --bg-elevated: #e0e0e7;
+  --bg-hover: #d4d4de;
+
+  --border-strong: #6e6e7d;
+  --border-frame: #08080a;
+  --border-subtle: #c6c6d2;
+
+  --ink-primary: #08080a;
+  --ink-secondary: #22222a;
+  --ink-muted: #50505e;
+  --ink-inverse: #ffffff;
+
+  --neck-bg: #ececf1;
+  --neck-edge: #08080a;
+  --fret-wire: #6b6b7a;
+  --nut-fill: #08080a;
+  --inlay-fill: #c7c7d4;
+  --string-base: #30303a;
+  --string-wound: #1c1c24;
+  --grid-line: #d6d6e0;
+  --danger: #d90429;
+  --danger-ink: #ffffff;
+  --ok: #0a8754;
+
+  --accent-1: #d92b00;
+  --accent-1-ink: #ffffff;
+  --accent-1-dim: rgba(217, 43, 0, 0.12);
+  --accent-2: #0044ee;
+  --accent-2-ink: #ffffff;
+  --accent-2-dim: rgba(0, 68, 238, 0.12);
+  --warn: #b35900;
+}
+
+html[data-theme="day"][data-accent="oscilloscope"] {
+  --bg-void: #ffffff;
+  --bg-panel: #f4f4f6;
+  --bg-surface: #ebedf2;
+  --accent-1: #0038ff;
+  --accent-1-ink: #ffffff;
+  --accent-1-dim: rgba(0, 56, 255, 0.11);
+  --accent-2: #c45000;
+  --accent-2-ink: #ffffff;
+  --accent-2-dim: rgba(196, 80, 0, 0.12);
+}
+
+html[data-theme="day"][data-accent="crimson"] {
+  --bg-void: #fafafa;
+  --bg-panel: #f0f0f4;
+  --bg-surface: #e6e6ec;
+  --accent-1: #c8001a;
+  --accent-1-ink: #ffffff;
+  --accent-1-dim: rgba(200, 0, 26, 0.12);
+  --accent-2: #24242e;
+  --accent-2-ink: #ffffff;
+  --accent-2-dim: rgba(36, 36, 46, 0.12);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  min-height: 100%;
+  background: var(--bg-void);
+  color: var(--ink-primary);
+  font-family: var(--font-display);
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-1);
+  outline-offset: 2px;
+}

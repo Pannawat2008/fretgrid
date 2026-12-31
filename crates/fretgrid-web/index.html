@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night" data-accent="industrial">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FRETGRID — Electric Guitar Visualizer &amp; Rust Learning Studio</title>
+  <meta name="description" content="High-contrast Day/Night quadrilateral electric guitar learning studio, live 24-fret visualizer, strobe tuner, chord detector, and tab trainer built in Rust/WASM." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23050505'/%3E%3Cpolygon points='16,4 28,16 16,28 4,16' fill='%23c8ff00' stroke='%23fafafa' stroke-width='2'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <script>
+    (function () {
+      try {
+        var raw = localStorage.getItem("fretgrid_settings_v1");
+        if (raw) {
+          var s = JSON.parse(raw);
+          if (s.theme === "Day" || s.theme === "day") document.documentElement.setAttribute("data-theme", "day");
+          else document.documentElement.setAttribute("data-theme", "night");
+          if (s.accent === "Oscilloscope") document.documentElement.setAttribute("data-accent", "oscilloscope");
+          else if (s.accent === "Crimson") document.documentElement.setAttribute("data-accent", "crimson");
+          else document.documentElement.setAttribute("data-accent", "industrial");
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <link data-trunk rel="css" href="style/tokens.css" />
+  <link data-trunk rel="css" href="style/layout.css" />
+  <link data-trunk rel="css" href="style/components.css" />
+  <link data-trunk rel="rust" href="Cargo.toml" data-wasm-opt="0" />
+</head>
+<body>
+  <div id="boot-fallback" style="font-family: ui-monospace, monospace; padding: 32px; letter-spacing: 0.08em;">
+    INITIALIZING FRETGRID WASM DSP ENGINE...
+  </div>
+</body>
+</html>
